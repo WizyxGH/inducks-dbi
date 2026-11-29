@@ -242,38 +242,44 @@ def find_cover_reprint_entry(query, cover_bytes: bytes, story_codes, fetch,
     if not codes:
         return None
     marks = ", ".join("?" * len(codes))
-    rows = query(
-        "SELECT e.issuecode, COUNT(DISTINCT v.storycode) AS n FROM inducks_entry e "
-        "JOIN inducks_storyversion v ON v.storyversioncode = e.storyversioncode "
-        f"WHERE v.storycode IN ({marks}) AND e.issuecode <> ? GROUP BY e.issuecode "
-        "HAVING n >= ? ORDER BY n DESC LIMIT ?",
-        (*codes, own_issue, min(2, len(codes)), issues),
-    ) or []
-    entry_candidates: dict[str, list[str]] = {}
-    for issuecode, _ in rows:
-        for (ec,) in query(
-            "SELECT e.entrycode FROM inducks_entry e "
-            "LEFT JOIN inducks_storyversion v ON v.storyversioncode = e.storyversioncode "
-            "WHERE e.issuecode = ? AND e.position = 'a' AND (v.storycode IS NULL OR v.storycode = '')",
-            (issuecode,),
-        ) or []:
-            if not ec or _same_issue(ec, own_issue):
-                continue
-            urls = [
-                scan_url(url)
-                for (url,) in query(
-                    "SELECT url FROM inducks_entryurl WHERE entrycode = ? AND sitecode = 'webusers' AND pagenumber = '1'",
-                    (ec,),
-                ) or []
-            ]
-            if urls:
-                entry_candidates[ec] = urls
-    if not entry_candidates:
-        return None
-    ec, scores = best_match(cover_bytes, entry_candidates, fetch)
-    if ec:
-        log(f"  [cover-re] reprint of entry {ec} ({_shown(scores)})")
-    return ec
+    thresholds = [min(2, len(codes))]
+    if len(codes) >= 2:
+        thresholds.append(1)
+    seen: set[str] = set()
+    for min_shared in thresholds:
+        rows = query(
+            "SELECT e.issuecode, COUNT(DISTINCT v.storycode) AS n FROM inducks_entry e "
+            "JOIN inducks_storyversion v ON v.storyversioncode = e.storyversioncode "
+            f"WHERE v.storycode IN ({marks}) AND e.issuecode <> ? GROUP BY e.issuecode "
+            "HAVING n >= ? ORDER BY n DESC LIMIT ?",
+            (*codes, own_issue, min_shared, issues),
+        ) or []
+        entry_candidates: dict[str, list[str]] = {}
+        for issuecode, _ in rows:
+            for (ec,) in query(
+                "SELECT e.entrycode FROM inducks_entry e "
+                "LEFT JOIN inducks_storyversion v ON v.storyversioncode = e.storyversioncode "
+                "WHERE e.issuecode = ? AND e.position = 'a' AND (v.storycode IS NULL OR v.storycode = '')",
+                (issuecode,),
+            ) or []:
+                if not ec or ec in seen or _same_issue(ec, own_issue):
+                    continue
+                seen.add(ec)
+                urls = [
+                    scan_url(url)
+                    for (url,) in query(
+                        "SELECT url FROM inducks_entryurl WHERE entrycode = ? AND sitecode = 'webusers' AND pagenumber = '1'",
+                        (ec,),
+                    ) or []
+                ]
+                if urls:
+                    entry_candidates[ec] = urls
+        if entry_candidates:
+            ec, scores = best_match(cover_bytes, entry_candidates, fetch)
+            if ec:
+                log(f"  [cover-re] reprint of entry {ec} ({_shown(scores)})")
+                return ec
+    return None
 
 
 def find_story_code(query, page_bytes: bytes, story_codes, fetch, own_issue: str = "",
