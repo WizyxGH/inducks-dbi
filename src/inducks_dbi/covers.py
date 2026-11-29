@@ -233,6 +233,49 @@ def find_cover_code(query, cover_bytes: bytes, story_codes, fetch, own_issue: st
     return None
 
 
+def find_cover_reprint_entry(query, cover_bytes: bytes, story_codes, fetch,
+                             own_issue: str = "", issues: int = 12, log=print) -> str | None:
+    """When a cover has no storycode yet on Inducks, checks covers (position='a') of issues
+    sharing stories whose entry has no storycode yet, returning the matching ``entrycode``
+    for a Bolderbast ``[re:<entrycode>]`` tag."""
+    codes = sorted({c for c in story_codes if c})
+    if not codes:
+        return None
+    marks = ", ".join("?" * len(codes))
+    rows = query(
+        "SELECT e.issuecode, COUNT(DISTINCT v.storycode) AS n FROM inducks_entry e "
+        "JOIN inducks_storyversion v ON v.storyversioncode = e.storyversioncode "
+        f"WHERE v.storycode IN ({marks}) AND e.issuecode <> ? GROUP BY e.issuecode "
+        "HAVING n >= ? ORDER BY n DESC LIMIT ?",
+        (*codes, own_issue, min(2, len(codes)), issues),
+    ) or []
+    entry_candidates: dict[str, list[str]] = {}
+    for issuecode, _ in rows:
+        for (ec,) in query(
+            "SELECT e.entrycode FROM inducks_entry e "
+            "LEFT JOIN inducks_storyversion v ON v.storyversioncode = e.storyversioncode "
+            "WHERE e.issuecode = ? AND e.position = 'a' AND (v.storycode IS NULL OR v.storycode = '')",
+            (issuecode,),
+        ) or []:
+            if not ec or _same_issue(ec, own_issue):
+                continue
+            urls = [
+                scan_url(url)
+                for (url,) in query(
+                    "SELECT url FROM inducks_entryurl WHERE entrycode = ? AND sitecode = 'webusers' AND pagenumber = '1'",
+                    (ec,),
+                ) or []
+            ]
+            if urls:
+                entry_candidates[ec] = urls
+    if not entry_candidates:
+        return None
+    ec, scores = best_match(cover_bytes, entry_candidates, fetch)
+    if ec:
+        log(f"  [cover-re] reprint of entry {ec} ({_shown(scores)})")
+    return ec
+
+
 def find_story_code(query, page_bytes: bytes, story_codes, fetch, own_issue: str = "",
                     pages: int | None = None, log=print):
     """Story code of a story from the image of its first page (a publisher's preview), among the

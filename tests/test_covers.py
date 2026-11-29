@@ -107,6 +107,22 @@ class Covers(unittest.TestCase):
         filtered = C._filter_candidates_by_characters(q, {"CV A": ["u1"], "CV B": ["u2"]}, ["DD"])
         self.assertEqual(filtered, {"CV A": ["u1"]})
 
+    def test_find_cover_reprint_entry_when_storycode_missing(self):
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("""
+            CREATE TABLE inducks_storyversion (storyversioncode TEXT, storycode TEXT);
+            CREATE TABLE inducks_entry (entrycode TEXT, issuecode TEXT, storyversioncode TEXT, position TEXT);
+            CREATE TABLE inducks_entryurl (entrycode TEXT, sitecode TEXT, pagenumber TEXT, url TEXT, storycode TEXT);
+            INSERT INTO inducks_storyversion VALUES ('S 1','S 1'), ('S 2','S 2');
+            INSERT INTO inducks_entry VALUES
+              ('dk/X 1a','dk/X 1','','a'), ('dk/X 1b','dk/X 1','S 1','b'), ('dk/X 1c','dk/X 1','S 2','c');
+            INSERT INTO inducks_entryurl VALUES
+              ('dk/X 1a','webusers','1','x1a.jpg','');
+        """)
+        q = lambda sql, params=(): conn.execute(sql, params).fetchall()
+        ec = C.find_cover_reprint_entry(q, picture(1, "LTB"), ["S 1", "S 2"], IMAGES.get, log=lambda *_: None)
+        self.assertEqual(ec, "dk/X 1a")
+
 
 if __name__ == "__main__":
     unittest.main()
