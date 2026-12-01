@@ -8,6 +8,7 @@ lazily so environments without them (e.g. lightweight CI) gracefully return [].
 from __future__ import annotations
 
 import io
+import json
 import os
 from pathlib import Path
 from typing import Optional, Union
@@ -78,7 +79,8 @@ class CoverCharacterDetector:
 
         data = np.load(str(index_path), allow_pickle=True)
         self.embeddings = data["embeddings"]
-        self.metadata = data["metadata"].tolist()
+        raw_meta = data["metadata"].tolist()
+        self.metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else list(raw_meta)
         norms = np.linalg.norm(self.embeddings, axis=1, keepdims=True)
         self.norm_embeddings = self.embeddings / np.maximum(norms, 1e-8)
 
@@ -107,21 +109,29 @@ class CoverCharacterDetector:
 
         top_indices = self.np.argsort(sims)[::-1][:10]
         hero_scores: dict[str, float] = {}
+        hero_counts: dict[str, int] = {}
         for idx in top_indices:
             sim = float(sims[idx])
             if sim < min_score:
                 continue
             code = str(self.metadata[idx].get("hero", "")).strip()
-            if not code:
+            if not code or code == "--":
                 continue
+            hero_counts[code] = hero_counts.get(code, 0) + 1
             boosted = sim * (1.03 if code in MAJOR_DISNEY_CHARACTERS else 1.0)
             if boosted > hero_scores.get(code, 0.0):
                 hero_scores[code] = boosted
 
-        if not hero_scores:
+        # Require either top-10 consensus (>=2 hits) or a strong single match to suppress
+        # noisy background tiles from the sliding-grid fallback.
+        filtered = {
+            c: sc for c, sc in hero_scores.items()
+            if hero_counts.get(c, 0) >= 2 or sc >= max(min_score + 0.05, 0.77)
+        }
+        if not filtered:
             return None
-        best_code = max(hero_scores, key=hero_scores.get)
-        return best_code, hero_scores[best_code]
+        best_code = max(filtered, key=filtered.get)
+        return best_code, filtered[best_code]
 
     def detect(self, image: Union[bytes, str, Path], min_score: float = 0.70) -> list[str]:
         from PIL import Image
