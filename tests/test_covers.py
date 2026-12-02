@@ -123,6 +123,16 @@ class Covers(unittest.TestCase):
         ec = C.find_cover_reprint_entry(q, picture(1, "LTB"), ["S 1", "S 2"], IMAGES.get, log=lambda *_: None)
         self.assertEqual(ec, "dk/X 1a")
 
+    def test_global_dhash_index_finds_cover_without_stories(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            idx_path = Path(tmp) / "cover_dhash_index.json.gz"
+            count = C.build_cover_dhash_index(database(), IMAGES.get, idx_path, log=lambda *_: None)
+            self.assertGreaterEqual(count, 2)
+            code, _ = C.find_cover_by_dhash_index(picture(1, "RS"), index_path=idx_path)
+            self.assertEqual(code, "CV A")
+
 
 if __name__ == "__main__":
     unittest.main()

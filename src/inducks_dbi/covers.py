@@ -15,7 +15,11 @@ foreign editions crop and letter the same drawing differently.
 ``inducks_storyversion`` and ``inducks_entryurl``; ``fetch(url) -> bytes | None`` downloads an
 image. Pillow is needed for the hashes (imported only here).
 """
+import gzip
 import io
+import json
+import os
+from pathlib import Path
 
 
 
@@ -221,7 +225,13 @@ def find_cover_code(query, cover_bytes: bytes, story_codes, fetch, own_issue: st
                 log(f"  [cover] reprint of {code} ({_shown(scores)})")
                 return code
 
-    # Global fallback: DINOv2 cover embedding search (What-The-Duck style, works even without shared stories)
+    # Global fallback 1: lightweight precomputed dHash index (zero ML dependencies)
+    dh_code, dh_scores = find_cover_by_dhash_index(cover_bytes)
+    if dh_code:
+        log(f"  [cover-dhash] reprint of {dh_code} ({_shown(dh_scores)})")
+        return dh_code
+
+    # Global fallback 2: DINOv2 cover embedding search (What-The-Duck style, works even without shared stories)
     try:
         from .vision import find_cover_by_embedding
         emb_code, emb_scores = find_cover_by_embedding(cover_bytes)
@@ -231,6 +241,93 @@ def find_cover_code(query, cover_bytes: bytes, story_codes, fetch, own_issue: st
     except Exception:
         pass
     return None
+
+
+_DHASH_INDEX_CACHE: dict[str, list[tuple[str, int]]] = {}
+
+
+def _dhash_to_int(bits: list[int]) -> int:
+    val = 0
+    for b in bits:
+        val = (val << 1) | b
+    return val
+
+
+def _default_dhash_index_path() -> Path | None:
+    env_p = os.environ.get("INDUCKS_COVER_DHASH_INDEX_PATH")
+    if env_p:
+        p = Path(env_p)
+        return p if p.exists() else None
+    models_dir = Path(__file__).resolve().parents[3] / "transcript" / "pipeline" / "models"
+    p = models_dir / "cover_dhash_index.json.gz"
+    return p if p.exists() else None
+
+
+def build_cover_dhash_index(query, fetch, output_path: str | Path, limit: int = 12000, log=print) -> int:
+    """Builds a lightweight gzipped JSON index of 256-bit dHashes for recent Inducks covers."""
+    rows = query(
+        "SELECT u.storycode, u.url FROM inducks_entryurl u "
+        "JOIN inducks_entry e ON e.entrycode = u.entrycode "
+        "WHERE u.sitecode = 'webusers' AND u.pagenumber = '1' AND e.position = 'a' "
+        "AND u.storycode IS NOT NULL AND u.storycode <> '' "
+        "ORDER BY u.url DESC LIMIT ?",
+        (limit,),
+    ) or []
+    entries: list[list[str]] = []
+    seen_urls: set[str] = set()
+    for sc, url_path in rows:
+        if not sc or not url_path or url_path in seen_urls:
+            continue
+        seen_urls.add(url_path)
+        data = fetch(scan_url(url_path))
+        if not data:
+            continue
+        bits = dhash(data)
+        if bits is not None:
+            entries.append([sc, f"{_dhash_to_int(bits):064x}"])
+    if not entries:
+        return 0
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(out, "wt", encoding="utf-8") as f:
+        json.dump(entries, f)
+    _DHASH_INDEX_CACHE.pop(str(out), None)
+    log(f"[cover-dhash-index] Saved {len(entries)} cover dHashes to {out}")
+    return len(entries)
+
+
+def find_cover_by_dhash_index(
+    cover_bytes: bytes,
+    index_path: str | Path | None = None,
+    max_distance: float = MAX_DISTANCE,
+    min_margin: float = MIN_MARGIN,
+) -> tuple[str | None, list[tuple[float, str]]]:
+    """Searches a precomputed ``cover_dhash_index.json.gz`` for a matching cover."""
+    path = Path(index_path) if index_path else _default_dhash_index_path()
+    if not path or not path.exists():
+        return None, []
+    mine_bits = dhash(cover_bytes)
+    if mine_bits is None:
+        return None, []
+    mine = _dhash_to_int(mine_bits)
+    nbits = len(mine_bits)
+
+    key = str(path)
+    if key not in _DHASH_INDEX_CACHE:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            raw = json.load(f)
+        _DHASH_INDEX_CACHE[key] = [(sc, int(hx, 16)) for sc, hx in raw]
+
+    best_by_code: dict[str, float] = {}
+    for sc, h in _DHASH_INDEX_CACHE[key]:
+        d = (mine ^ h).bit_count() / nbits
+        if d < best_by_code.get(sc, 1.0):
+            best_by_code[sc] = d
+
+    scores = sorted((round(d, 3), sc) for sc, d in best_by_code.items())
+    if scores and scores[0][0] <= max_distance and (len(scores) == 1 or scores[1][0] - scores[0][0] >= min_margin):
+        return scores[0][1], scores[:5]
+    return None, scores[:5]
 
 
 def find_cover_reprint_entry(query, cover_bytes: bytes, story_codes, fetch,
