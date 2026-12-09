@@ -28,7 +28,7 @@ index files (`.dbi`) and story databases (`.fsb`, `.dbs`):
 - **`inducks_dbi.vision`**: `detect_cover_characters(image, ...)` (`CoverCharacterDetector`)
   identifies Inducks character codes (`xapp`) on unpublished covers using YOLOv8 + DINOv2
   embeddings (`character_embeddings.npz`, located via `DISNEY_VISION_MODELS_DIR` or sibling
-  `disney-comics-vision/pipeline/models/`), with sliding-grid fallback and `MAJOR_DISNEY_CHARACTERS`
+  `vision/pipeline/models/`), with sliding-grid fallback and `MAJOR_DISNEY_CHARACTERS`
   filtering. `ArtistStyleDetector` / `detect_cover_artist` predict probable artists and origins
   from `artist_embeddings.npz`. `CoverEmbeddingIndex` performs global DINOv2 similarity matching over
   cover scans. All heavy ML dependencies (`torch`, `torchvision`, `ultralytics`, `numpy`) are
