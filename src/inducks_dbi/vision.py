@@ -126,7 +126,8 @@ class CoverCharacterDetector:
         # noisy background tiles from the sliding-grid fallback.
         filtered = {
             c: sc for c, sc in hero_scores.items()
-            if hero_counts.get(c, 0) >= 2 or sc >= max(min_score + 0.05, 0.77)
+            if (c in MAJOR_DISNEY_CHARACTERS and (hero_counts.get(c, 0) >= 2 or sc >= max(min_score + 0.05, 0.77)))
+            or (hero_counts.get(c, 0) >= 3 and sc >= max(min_score + 0.06, 0.78))
         }
         if not filtered:
             return None
@@ -166,7 +167,7 @@ class CoverCharacterDetector:
             except Exception:
                 pass
 
-        if len(crops) < 2 and ww >= 200 and wh >= 200:
+        if len(crops) < 4 and ww >= 200 and wh >= 200:
             for wf, hf in ((0.35, 0.35), (0.45, 0.45)):
                 cw, ch = int(ww * wf), int(wh * hf)
                 sx, sy = max(1, cw // 2), max(1, ch // 2)
