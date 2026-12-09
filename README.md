@@ -25,6 +25,12 @@ index files (`.dbi`) and story databases (`.fsb`, `.dbs`):
   for a story from the image of its first page, falling back to stories with the same `pages`
   length (`page_candidates_by_length`) when no story codes in the issue are known yet. Needs
   Pillow (`[covers]` extra).
+- **`inducks_dbi.vision`**: `detect_cover_characters(image, ...)` (`CoverCharacterDetector`)
+  identifies Inducks character codes (`xapp`) on unpublished covers using YOLOv8 + DINOv2
+  embeddings (`character_embeddings.npz`), with sliding-grid fallback and `MAJOR_DISNEY_CHARACTERS`
+  filtering. `CoverEmbeddingIndex` performs global DINOv2 similarity matching over cover scans.
+  All heavy ML dependencies (`torch`, `torchvision`, `ultralytics`, `numpy`) are imported lazily
+  so environments without `[vision]` return `[]` gracefully.
 
 ## Install
 
