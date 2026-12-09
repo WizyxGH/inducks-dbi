@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from inducks_dbi.vision import CoverCharacterDetector
+from inducks_dbi.vision import ArtistStyleDetector, CoverCharacterDetector
 
 
 class VisionTests(unittest.TestCase):
@@ -31,6 +31,27 @@ class VisionTests(unittest.TestCase):
 
             self.assertIsInstance(det.metadata, list)
             self.assertEqual(det.metadata[1]["hero"], "PK")
+
+    def test_artist_style_detector_loads_prototypes(self):
+        try:
+            import numpy as np
+            import torch  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy/torch not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            npz_path = Path(tmp) / "artist_emb.npz"
+            np.savez(
+                npz_path,
+                prototypes=np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32),
+                prototype_artists=np.array(json.dumps(["CB", "DR"])),
+                origin_prototypes=np.array([[1.0, 0.0]], dtype=np.float32),
+                origin_codes=np.array(json.dumps(["W"])),
+            )
+            with mock.patch("inducks_dbi.vision._get_dinov2", return_value=(mock.MagicMock(), mock.MagicMock(), "cpu")):
+                det = ArtistStyleDetector(npz_path)
+            self.assertEqual(det.artists, ["CB", "DR"])
+            self.assertEqual(det.origin_codes, ["W"])
 
 
 if __name__ == "__main__":

@@ -43,11 +43,23 @@ def _get_dinov2(device: Optional[str] = None):
     return _DINOV2_CACHE[dev]
 
 
+def _default_models_dir() -> Path:
+    env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
+    if env_dir:
+        return Path(env_dir)
+    return Path(__file__).resolve().parents[3] / "transcript" / "pipeline" / "models"
+
+
 def _default_cover_index_path() -> Optional[Path]:
     env_cov = os.environ.get("INDUCKS_COVER_INDEX_PATH")
-    models_dir = Path(__file__).resolve().parents[3] / "transcript" / "pipeline" / "models"
-    cov_path = Path(env_cov) if env_cov else (models_dir / "cover_embeddings.npz")
+    cov_path = Path(env_cov) if env_cov else (_default_models_dir() / "cover_embeddings.npz")
     return cov_path if cov_path.exists() else None
+
+
+def _default_artist_index_path() -> Optional[Path]:
+    env_art = os.environ.get("INDUCKS_ARTIST_INDEX_PATH")
+    art_path = Path(env_art) if env_art else (_default_models_dir() / "artist_embeddings.npz")
+    return art_path if art_path.exists() else None
 
 
 def _default_model_paths() -> tuple[Optional[Path], Optional[Path]]:
@@ -55,8 +67,7 @@ def _default_model_paths() -> tuple[Optional[Path], Optional[Path]]:
     env_idx = os.environ.get("INDUCKS_VISION_INDEX_PATH")
     env_yolo = os.environ.get("INDUCKS_VISION_YOLO_PATH")
 
-    # Sibling monorepo layout: apps/inducks-dbi/src/inducks_dbi/vision.py -> apps/transcript/pipeline/models/
-    models_dir = Path(__file__).resolve().parents[3] / "transcript" / "pipeline" / "models"
+    models_dir = _default_models_dir()
     idx_path = Path(env_idx) if env_idx else (models_dir / "character_embeddings.npz")
     yolo_path = Path(env_yolo) if env_yolo else (models_dir / "yolov8n.pt")
     return (
@@ -328,3 +339,90 @@ def build_cover_index(query, fetch, output_path: Union[str, Path], limit: int = 
     np.savez_compressed(str(out), embeddings=np.stack(embs), storycodes=np.array(codes))
     log(f"[cover-index] Saved {len(codes)} cover embeddings to {out}")
     return len(codes)
+
+
+class ArtistStyleDetector:
+    """Predicts probable artist and Inducks origin prefix from a cover/illustration via DINOv2 prototypes."""
+
+    def __init__(self, index_path: Path):
+        import numpy as np
+
+        self.np = np
+        data = np.load(str(index_path), allow_pickle=True)
+        self.prototypes = data["prototypes"]
+        raw_artists = data["prototype_artists"].tolist()
+        self.artists = json.loads(raw_artists) if isinstance(raw_artists, str) else list(raw_artists)
+        p_norms = np.linalg.norm(self.prototypes, axis=1, keepdims=True)
+        self.norm_prototypes = self.prototypes / np.maximum(p_norms, 1e-8)
+
+        self.origin_codes: list[str] = []
+        self.norm_origin_prototypes = None
+        if "origin_prototypes" in data and "origin_codes" in data:
+            orig_p = data["origin_prototypes"]
+            raw_orig = data["origin_codes"].tolist()
+            self.origin_codes = json.loads(raw_orig) if isinstance(raw_orig, str) else list(raw_orig)
+            o_norms = np.linalg.norm(orig_p, axis=1, keepdims=True)
+            self.norm_origin_prototypes = orig_p / np.maximum(o_norms, 1e-8)
+
+        self.model, self.transform, self.device = _get_dinov2()
+
+    def predict(
+        self,
+        image: Union[bytes, str, Path],
+        top_k: int = 3,
+        min_score: float = 0.45,
+    ) -> dict:
+        import torch
+        from PIL import Image
+
+        if isinstance(image, (bytes, bytearray)):
+            im = Image.open(io.BytesIO(image)).convert("RGB")
+        else:
+            im = Image.open(image).convert("RGB")
+
+        tensor = self.transform(im).unsqueeze(0).to(self.device)
+        with torch.no_grad():
+            emb = self.model(tensor).cpu().numpy()[0]
+        emb = emb / max(float(self.np.linalg.norm(emb)), 1e-8)
+
+        artists_out: list[tuple[str, float]] = []
+        if len(self.norm_prototypes) > 0:
+            sims = self.np.dot(self.norm_prototypes, emb)
+            for idx in self.np.argsort(sims)[::-1][:top_k]:
+                sc = float(sims[idx])
+                if sc >= min_score:
+                    artists_out.append((str(self.artists[idx]), round(sc, 4)))
+
+        origins_out: list[tuple[str, float]] = []
+        if self.norm_origin_prototypes is not None and len(self.norm_origin_prototypes) > 0:
+            osims = self.np.dot(self.norm_origin_prototypes, emb)
+            for idx in self.np.argsort(osims)[::-1][:2]:
+                sc = float(osims[idx])
+                if sc >= min_score:
+                    origins_out.append((str(self.origin_codes[idx]), round(sc, 4)))
+
+        return {"artists": artists_out, "origins": origins_out}
+
+
+def detect_cover_artist(
+    image: Union[bytes, str, Path],
+    index_path: Optional[Union[str, Path]] = None,
+    top_k: int = 3,
+    min_score: float = 0.45,
+) -> dict:
+    """Predicts probable (artist, score) and (origin, score) for an unpublished cover/illustration.
+
+    Returns {'artists': [], 'origins': []} gracefully if model/dependencies are unavailable.
+    """
+    idx = Path(index_path) if index_path else _default_artist_index_path()
+    if not idx or not idx.exists():
+        return {"artists": [], "origins": []}
+    key = f"artist:{idx}"
+    try:
+        det = _DETECTOR_CACHE.get(key)
+        if det is None:
+            det = ArtistStyleDetector(idx)
+            _DETECTOR_CACHE[key] = det
+        return det.predict(image, top_k=top_k, min_score=min_score)
+    except Exception:
+        return {"artists": [], "origins": []}
