@@ -258,7 +258,9 @@ def _default_dhash_index_path() -> Path | None:
     if env_p:
         p = Path(env_p)
         return p if p.exists() else None
-    models_dir = Path(__file__).resolve().parents[3] / "transcript" / "pipeline" / "models"
+    models_dir = Path(__file__).resolve().parents[3] / "disney-comics-vision" / "pipeline" / "models"
+    if not models_dir.exists():
+        models_dir = Path(__file__).resolve().parents[3] / "transcript" / "pipeline" / "models"
     p = models_dir / "cover_dhash_index.json.gz"
     return p if p.exists() else None
 
