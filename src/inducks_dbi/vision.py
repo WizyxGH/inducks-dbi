@@ -298,49 +298,81 @@ def find_cover_by_embedding(
         return None, []
 
 
-def build_cover_index(query, fetch, output_path: Union[str, Path], limit: int = 20000, log=print) -> int:
-    """Builds or refreshes ``cover_embeddings.npz`` from recent Inducks webusers cover scans."""
+def build_cover_index(
+    query,
+    fetch,
+    output_path: Union[str, Path],
+    limit: int = 20000,
+    log=print,
+    workers: int = 8,
+    batch_size: int = 32,
+) -> int:
+    """Builds or refreshes ``cover_embeddings.npz`` from Inducks webusers cover scans in parallel batches."""
+    from concurrent.futures import ThreadPoolExecutor
     import numpy as np
     import torch
     from PIL import Image
 
-    rows = query(
+    sql = (
         "SELECT e.storycode, e.url FROM inducks_entryurl e "
         "JOIN inducks_entry en ON en.entrycode = e.entrycode "
         "WHERE e.sitecode = 'webusers' AND e.pagenumber = '1' AND en.position = 'a' "
         "AND e.storycode IS NOT NULL AND e.storycode <> '' "
-        "ORDER BY e.url DESC LIMIT ?",
-        (limit,),
-    ) or []
-
+        "ORDER BY e.url DESC"
+    )
+    rows = query(f"{sql} LIMIT ?", (limit,)) if limit and limit > 0 else query(sql)
+    rows = rows or []
     if not rows:
         return 0
 
     model, transform, device = _get_dinov2()
     embs = []
     codes = []
-    for storycode, url_path in rows:
+
+    def _fetch_one(row):
+        sc, url_path = row
         url = f"https://inducks.org/hr.php?image=https://outducks.org/webusers/webusers/{url_path}&normalsize=1"
         try:
             data = fetch(url)
             if not data:
-                continue
+                return None
             im = Image.open(io.BytesIO(data)).convert("RGB")
-            tensor = transform(_artwork_crop(im)).unsqueeze(0).to(device)
-            with torch.no_grad():
-                emb = model(tensor).cpu().numpy()[0].astype(np.float32)
-            embs.append(emb)
-            codes.append(storycode)
+            return sc, transform(_artwork_crop(im))
         except Exception:
-            continue
+            return None
+
+    total = len(rows)
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for i in range(0, total, batch_size):
+            chunk = rows[i:i + batch_size]
+            futs = [pool.submit(_fetch_one, r) for r in chunk]
+            tensors = []
+            chunk_codes = []
+            for fut in futs:
+                try:
+                    res = fut.result(timeout=20.0)
+                except Exception:
+                    res = None
+                if res is not None:
+                    chunk_codes.append(res[0])
+                    tensors.append(res[1])
+            if tensors:
+                batch_t = torch.stack(tensors).to(device)
+                with torch.no_grad():
+                    out = torch.nn.functional.normalize(model(batch_t), p=2, dim=1)
+                    embs.append(out.cpu().numpy().astype(np.float32))
+                codes.extend(chunk_codes)
+            done = min(i + batch_size, total)
+            if done == total or (i // batch_size) % 10 == 0:
+                log(f"[cover-index] {done}/{total} scans ({len(codes)} valides)")
 
     if not embs:
         return 0
 
-    out = Path(output_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(str(out), embeddings=np.stack(embs), storycodes=np.array(codes))
-    log(f"[cover-index] Saved {len(codes)} cover embeddings to {out}")
+    out_path = Path(output_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(str(out_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
+    log(f"[cover-index] Saved {len(codes)} cover embeddings to {out_path}")
     return len(codes)
 
 
