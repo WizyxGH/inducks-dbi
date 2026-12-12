@@ -304,14 +304,39 @@ def build_cover_index(
     output_path: Union[str, Path],
     limit: int = 20000,
     log=print,
-    workers: int = 8,
-    batch_size: int = 32,
+    workers: int = 12,
+    batch_size: int = 64,
+    resume: bool = True,
 ) -> int:
-    """Builds or refreshes ``cover_embeddings.npz`` from Inducks webusers cover scans in parallel batches."""
+    """Builds or resumes ``cover_embeddings.npz`` using overlapped prefetching, batched DINOv2, and checkpoints."""
     from concurrent.futures import ThreadPoolExecutor
+    import queue
+    import threading
+    import time
     import numpy as np
     import torch
     from PIL import Image
+
+    out_path = Path(output_path)
+    ckpt_path = out_path.with_suffix(".ckpt.npz")
+
+    embs = []
+    codes: list[str] = []
+    seen_codes: set[str] = set()
+    if resume:
+        src_ckpt = ckpt_path if ckpt_path.exists() else (out_path if out_path.exists() else None)
+        if src_ckpt is not None:
+            try:
+                prev = np.load(str(src_ckpt), allow_pickle=True)
+                prev_embs = prev["embeddings"].astype(np.float32)
+                prev_codes = [str(c) for c in prev["storycodes"].tolist()]
+                if len(prev_embs) == len(prev_codes) and len(prev_codes) > 0:
+                    embs.append(prev_embs)
+                    codes.extend(prev_codes)
+                    seen_codes = set(prev_codes)
+                    log(f"[cover-index] Reprise depuis {src_ckpt.name} : {len(codes)} couvertures déjà indexées")
+            except Exception:
+                pass
 
     sql = (
         "SELECT e.storycode, e.url FROM inducks_entryurl e "
@@ -321,13 +346,14 @@ def build_cover_index(
         "ORDER BY e.url DESC"
     )
     rows = query(f"{sql} LIMIT ?", (limit,)) if limit and limit > 0 else query(sql)
-    rows = rows or []
+    rows = [r for r in (rows or []) if str(r[0]) not in seen_codes]
     if not rows:
-        return 0
+        if embs and ckpt_path.exists() and not out_path.exists():
+            np.savez_compressed(str(out_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
+            ckpt_path.unlink(missing_ok=True)
+        return len(codes)
 
     model, transform, device = _get_dinov2()
-    embs = []
-    codes = []
 
     def _fetch_one(row):
         sc, url_path = row
@@ -342,36 +368,73 @@ def build_cover_index(
             return None
 
     total = len(rows)
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for i in range(0, total, batch_size):
-            chunk = rows[i:i + batch_size]
-            futs = [pool.submit(_fetch_one, r) for r in chunk]
-            tensors = []
-            chunk_codes = []
-            for fut in futs:
-                try:
-                    res = fut.result(timeout=20.0)
-                except Exception:
-                    res = None
-                if res is not None:
-                    chunk_codes.append(res[0])
-                    tensors.append(res[1])
-            if tensors:
-                batch_t = torch.stack(tensors).to(device)
-                with torch.no_grad():
-                    out = torch.nn.functional.normalize(model(batch_t), p=2, dim=1)
+    batch_q: queue.Queue = queue.Queue(maxsize=3)
+    stop_event = threading.Event()
+
+    def _producer():
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                for i in range(0, total, batch_size):
+                    if stop_event.is_set():
+                        break
+                    chunk = rows[i:i + batch_size]
+                    futs = [pool.submit(_fetch_one, r) for r in chunk]
+                    tensors = []
+                    chunk_codes = []
+                    for fut in futs:
+                        try:
+                            res = fut.result(timeout=20.0)
+                        except Exception:
+                            res = None
+                        if res is not None:
+                            chunk_codes.append(res[0])
+                            tensors.append(res[1])
+                    done = min(i + batch_size, total)
+                    batch_t = torch.stack(tensors) if tensors else None
+                    batch_q.put((done, chunk_codes, batch_t))
+        finally:
+            batch_q.put(None)
+
+    prod_thread = threading.Thread(target=_producer, daemon=True)
+    prod_thread.start()
+
+    t_start = time.perf_counter()
+    new_since_ckpt = 0
+    batch_idx = 0
+    try:
+        while True:
+            item = batch_q.get()
+            if item is None:
+                break
+            done, chunk_codes, batch_t = item
+            batch_idx += 1
+            if batch_t is not None:
+                with torch.inference_mode():
+                    out = torch.nn.functional.normalize(model(batch_t.to(device)), p=2, dim=1)
                     embs.append(out.cpu().numpy().astype(np.float32))
                 codes.extend(chunk_codes)
-            done = min(i + batch_size, total)
-            if done == total or (i // batch_size) % 10 == 0:
-                log(f"[cover-index] {done}/{total} scans ({len(codes)} valides)")
+                new_since_ckpt += len(chunk_codes)
+
+            if new_since_ckpt >= 2560:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                np.savez(str(ckpt_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
+                new_since_ckpt = 0
+
+            if done == total or batch_idx % 5 == 0:
+                dt = max(0.1, time.perf_counter() - t_start)
+                rate = done / dt
+                eta_min = (total - done) / max(rate, 0.01) / 60.0
+                log(f"[cover-index] {done}/{total} ({len(codes)} total | {rate:.1f} img/s | ETA ~{eta_min:.0f} min)")
+    finally:
+        stop_event.set()
+        prod_thread.join(timeout=5.0)
 
     if not embs:
         return 0
 
-    out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(str(out_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
+    ckpt_path.unlink(missing_ok=True)
     log(f"[cover-index] Saved {len(codes)} cover embeddings to {out_path}")
     return len(codes)
 
