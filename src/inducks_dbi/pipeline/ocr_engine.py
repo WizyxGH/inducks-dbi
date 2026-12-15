@@ -80,7 +80,7 @@ def _inducks_lang_maps() -> Tuple[dict, dict]:
     pub_map: dict = {}
     country_map: dict = {}
     try:
-        from .inducks_db import InducksDb
+        from ..db.inducks_db import InducksDb
         db = InducksDb()
         conn = db._get_conn()
         if conn:
@@ -236,7 +236,7 @@ def extract_margin_text(archive, page_idx: int) -> List[str]:
 
 # Texte lu de chaque page, gardé par archive (empreinte du contenu) : une nouvelle génération
 # du même numéro ne relit rien. Dossier ignoré par git.
-from .paths import inducks_cache_dir
+from ..paths import inducks_cache_dir
 OCR_CACHE_DIR = inducks_cache_dir() / ".ocr_cache"
 
 

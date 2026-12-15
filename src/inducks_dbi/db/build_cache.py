@@ -2,7 +2,7 @@ import os
 import sqlite3
 import time
 
-from .paths import inducks_data_dir
+from ..paths import inducks_data_dir
 
 def _default_cache_dir() -> str:
     env_dir = os.environ.get("INDUCKS_CACHE_DIR", "").strip()

@@ -167,7 +167,7 @@ def _publication_currency(pub_code: str) -> str:
     if not pub_code:
         return ""
     try:
-        from .inducks_db import InducksDb
+        from ..db.inducks_db import InducksDb
         conn = InducksDb()._get_conn()
         if not conn:
             return ""

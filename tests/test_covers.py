@@ -6,7 +6,7 @@ import unittest
 
 from PIL import Image, ImageDraw
 
-from inducks_dbi import covers as C
+from inducks_dbi.vision import covers as C
 
 
 def picture(seed: int, logo: str = "", shift: int = 0) -> bytes:

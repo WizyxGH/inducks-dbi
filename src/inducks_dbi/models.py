@@ -146,7 +146,7 @@ class DbiIssue:
         code = self.issue_code
         if not code:
             try:
-                from .inducks_db import InducksDb
+                from .db.inducks_db import InducksDb
                 code = InducksDb().issue_code(self.publication_code, self.issue_number)
             except Exception:
                 code = ""

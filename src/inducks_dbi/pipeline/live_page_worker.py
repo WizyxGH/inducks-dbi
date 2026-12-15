@@ -20,12 +20,12 @@ import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
+ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT))
 
 from .ocr_engine import get_ocr  # noqa: E402
-from .inducks_db import InducksDb  # noqa: E402
+from ..db.inducks_db import InducksDb  # noqa: E402
 from .toc_detector import score_toc_page  # noqa: E402
 from .character_detector import get_patterns_for_lang  # noqa: E402
 

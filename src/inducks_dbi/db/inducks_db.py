@@ -4,8 +4,8 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
-from .accents import plain
-from .paths import inducks_cache_dir
+from ..accents import plain
+from ..paths import inducks_cache_dir
 from typing import Dict, List, Optional, Tuple
 
 
@@ -38,7 +38,7 @@ class InducksDb:
         """Retourne une connexion à la base officielle inducks.sqlite (avec tables ISV complètes)."""
         if self._official_conn is None:
             candidates = [
-                Path(__file__).resolve().parents[4] / "data" / "inducks-db" / "inducks.sqlite",
+                Path(__file__).resolve().parents[5] / "data" / "inducks-db" / "inducks.sqlite",
                 Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
                 Path("data/inducks-db/inducks.sqlite").resolve(),
             ]
@@ -144,7 +144,7 @@ class InducksDb:
             return res
 
         # 3. Unaccented full name match
-        from .accents import plain
+        from ..accents import plain
         plain_clean = plain(clean_name).lower()
         parts = [p.replace(".", "").strip() for p in clean_name.split() if p.strip()]
 
@@ -445,7 +445,7 @@ class InducksDb:
 
         # 4. Fuzzy match against publication title dictionary
         if pub_code:
-            from .accents import publication_titles, plain
+            from ..accents import publication_titles, plain
             import difflib
             pub_titles = publication_titles(pub_code)
             if pub_titles:
@@ -481,7 +481,7 @@ class InducksDb:
         origin publication hints (e.g. 'Topolino 536', 'Uncle Scrooge 22'),
         and spaceless/fuzzy title comparison.
         """
-        from .accents import plain
+        from ..accents import plain
         import difflib
 
         conn = self._get_conn()
@@ -989,7 +989,7 @@ class InducksDb:
         ET LOULOU »), d'après ses noms Inducks dans la langue du numéro : nom identique, ou nom
         dont il reprend tous les mots substantifs (« Mickey » pour « Mickey Mouse »). Parmi plusieurs
         personnages, celui qui est le plus souvent héros d'histoire. Vide si rien ne correspond."""
-        from .accents import plain
+        from ..accents import plain
         STOPWORDS = {
             "walt", "disney", "waltdisney", "panini", "comics", "presente", "presents",
             "una", "un", "uno", "il", "lo", "la", "i", "gli", "le", "di", "da", "del", "della",

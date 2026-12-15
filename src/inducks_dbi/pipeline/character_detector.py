@@ -50,7 +50,7 @@ def get_patterns_for_lang(lang: str, db=None) -> List[Tuple[re.Pattern, str]]:
     by_code: Dict[str, Set[str]] = defaultdict(set)
     try:
         if db is None:
-            from .inducks_db import InducksDb
+            from ..db.inducks_db import InducksDb
             db = InducksDb()
         conn = db._get_conn()
         if conn:
@@ -69,7 +69,7 @@ def get_patterns_for_lang(lang: str, db=None) -> List[Tuple[re.Pattern, str]]:
             else:
                 rows = conn.execute(base_sql + " WHERE LOWER(c.lang) = ? OR LOWER(c.lang) LIKE ?", (lang_key, f"{lang_key}-%")).fetchall()
 
-            from .accents import plain
+            from ..accents import plain
             for ccode, cname in rows:
                 if ccode in ("Walt Disney", "Disney", "Panini", "--"):
                     continue
@@ -100,7 +100,7 @@ def match_character(
     db=None,
 ) -> Tuple[Optional[re.Match], str]:
     """Cherche un personnage Inducks connu dans `text` (toutes langues si `langs` est omis)."""
-    from .accents import plain
+    from ..accents import plain
     norm = re.sub(r"[,'’\-]+", " ", plain(text)).strip()
     if not norm:
         return None, ""
@@ -159,7 +159,7 @@ def detect_characters_for_story(
     if not dialogue:
         return current_hero, []
 
-    from .accents import plain
+    from ..accents import plain
     dialogue_norm = re.sub(r"[,'’\-]+", " ", plain(dialogue))
     patterns = get_patterns_for_lang(lang, db=db)
     counts: Dict[str, int] = {}

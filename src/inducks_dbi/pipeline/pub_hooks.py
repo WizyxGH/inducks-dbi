@@ -18,8 +18,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 from PIL import Image
 
 from .disney_filter import _AD_PROMO_RE
-from .inducks_db import InducksDb
-from .models import DbiEntry, DbiIssue
+from ..db.inducks_db import InducksDb
+from ..models import DbiEntry, DbiIssue
 from .ocr_engine import ocr_bytes_region, ocr_top_header, run_ocr_on_pil
 from .series_detector import detect_series_in_lines, split_series_and_title
 from .splash_extractor import extract_splash_info

@@ -1,9 +1,9 @@
 import os
 import re
 from typing import Optional
-from .models import DbiIssue, DbiEntry
+from ..models import DbiIssue, DbiEntry
 from inducks_dbi import lines as dbi_lines
-from .paths import inducks_data_dir, inducks_issues_dir
+from ..paths import inducks_data_dir, inducks_issues_dir
 
 INDUCK_ISSUES_DIR = inducks_issues_dir()
 

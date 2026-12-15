@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from . import dizni_check as D
-from .inducks_db import DB_PATH
-from . import lines as L
+from ..db.inducks_db import DB_PATH
+from .. import lines as L
 
 SEVERITIES = D.SEVERITIES
 say = D.say

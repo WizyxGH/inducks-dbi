@@ -36,13 +36,13 @@ from inducks_dbi.lines import page_suffix
 
 # Réutilisation des chemins et configuration
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from .paths import inducks_issues_dir, inducks_data_dir  # noqa: E402
+from ..paths import inducks_issues_dir, inducks_data_dir  # noqa: E402
 try:
     sys.path.insert(0, str(Path.cwd()))
     from src.core.config import config  # noqa: E402
     from src.core.console import paint_line, STYLES, RESET, color_enabled  # noqa: E402
 except ImportError:
-    from .paths import _config
+    from ..paths import _config
     def config(key, default=""):
         return _config(key) or default
     paint_line = lambda s, *a, **kw: s
@@ -82,7 +82,7 @@ def find_inducks_sqlite() -> Optional[Path]:
 
     candidates = [
         Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
-        Path(__file__).resolve().parents[4] / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
+        Path(__file__).resolve().parents[5] / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
         Path(__file__).resolve().parent / "inducks_cache.db",
     ]
     for c in candidates:
@@ -215,9 +215,9 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
     - Retourne (offset, first_content_folio_start).
     """
     try:
-        from .archive_loader import LazyArchive
-        from .ocr_engine import extract_margin_text
-        from .metadata_extractor import extract_printed_folio
+        from ..pipeline.archive_loader import LazyArchive
+        from ..pipeline.ocr_engine import extract_margin_text
+        from ..pipeline.metadata_extractor import extract_printed_folio
 
         archive = LazyArchive(str(archive_path))
         total = archive.total_pages
@@ -276,9 +276,9 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
     """Extrait la table de correspondance (titre/storycode -> page réelle) d'une archive."""
     mapping: Dict[str, int] = {}
     try:
-        from .archive_loader import LazyArchive
-        from .toc_detector import score_toc_page, parse_toc_texts, split_sommario_two_columns
-        from .ocr_engine import extract_page_text, extract_header_text
+        from ..pipeline.archive_loader import LazyArchive
+        from ..pipeline.toc_detector import score_toc_page, parse_toc_texts, split_sommario_two_columns
+        from ..pipeline.ocr_engine import extract_page_text, extract_header_text
 
         archive = LazyArchive(str(archive_path))
         total_p = archive.total_pages
@@ -692,10 +692,10 @@ def run_reindexing(
         say(f"[*] Scan fourni : {target_path.name}", "cyan")
         archive_path = str(target_path)
         try:
-            from .archive_loader import LazyArchive
-            from .generator import parse_cover_metadata
-            from .inducks_db import InducksDb
-            from .reference_loader import parse_reference_issue
+            from ..pipeline.archive_loader import LazyArchive
+            from ..pipeline.generator import parse_cover_metadata
+            from ..db.inducks_db import InducksDb
+            from ..db.reference_loader import parse_reference_issue
 
             archive = LazyArchive(archive_path)
             db = InducksDb()
@@ -712,7 +712,7 @@ def run_reindexing(
                     total_pages = archive.total_pages
             else:
                 say(f"[!] Aucun index officiel Inducks pour {pub_code} #{issue_num}. Bascule vers le générateur complet...", "yellow")
-                from .generator import generate_issue_dbi
+                from ..pipeline.generator import generate_issue_dbi
                 _, gen_dbi, _ = generate_issue_dbi(archive_path, index_style="pagination")
                 return Path(gen_dbi)
         except Exception as e:
@@ -722,7 +722,7 @@ def run_reindexing(
         say(f"[*] Lecture de l'index source : {target_path}", "cyan")
         source_content = target_path.read_text(encoding="utf-8", errors="replace")
     else:
-        from .reference_loader import find_reference_dbi_file
+        from ..db.reference_loader import find_reference_dbi_file
         parts = target.split("/")
         if len(parts) == 2:
             found = find_reference_dbi_file(target, "")

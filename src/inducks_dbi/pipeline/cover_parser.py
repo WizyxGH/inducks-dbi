@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-from .inducks_db import InducksDb
+from ..db.inducks_db import InducksDb
 from .metadata_extractor import (
     _strip_accents,
     extract_date_from_path,
@@ -36,7 +36,7 @@ _AMBIGUOUS_SHORT_TOKENS = {
 
 def _publication_overrides_path() -> str:
     """Emplacement de la table fichier -> code publication (configurable)."""
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "publication_overrides.json")
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "publication_overrides.json")
 
 
 def load_publication_overrides() -> Dict[str, str]:

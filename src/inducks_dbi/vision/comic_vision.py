@@ -18,7 +18,7 @@ from typing import Optional
 from PIL import Image
 
 _MODEL_CACHE: dict[str, object] = {}
-from .paths import inducks_cache_dir
+from ..paths import inducks_cache_dir
 _CACHE_DIR = inducks_cache_dir() / ".ocr_cache" / "models"
 
 

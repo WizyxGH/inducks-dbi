@@ -21,18 +21,18 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image
 
 # Import local modules
-from .models import DbiIssue, DbiEntry
-from .inducks_db import InducksDb
+from ..models import DbiIssue, DbiEntry
+from ..db.inducks_db import InducksDb
 from .ocr_engine import run_ocr_on_pil, ocr_bytes_region, ocr_pages, set_default_ocr_lang
 from .toc_detector import ParsedSommarioItem
-from .layout_classifier import analyze_page_layout, story_tiers, classify_entry_type
+from ..vision.layout_classifier import analyze_page_layout, story_tiers, classify_entry_type
 from .splash_extractor import extract_splash_info, logo_title, parse_credits, hero_from_header, known_title
-from .accents import restore_title, language, publication_titles, plain
-from .reference_loader import parse_reference_issue
+from ..accents import restore_title, language, publication_titles, plain
+from ..db.reference_loader import parse_reference_issue
 from .archive_loader import LazyArchive  # (ajoute aussi la racine du projet au chemin d'import)
 from .metadata_extractor import search_metadata_across_pages
 from .story_segmenter import detect_story_boundaries, find_entry_end_page
-from .layout_engine import determine_story_layout
+from ..vision.layout_engine import determine_story_layout
 from .disney_filter import (
     is_disney_content,
     _AD_PROMO_RE as _AD_PAGE_RE,
@@ -403,7 +403,7 @@ def detect_gap_articles(
     return results
 
 
-from .lines import page_suffix
+from ..lines import page_suffix
 
 
 def letter_suffix(position: int) -> str:
@@ -831,7 +831,7 @@ def generate_issue_dbi(
                 cover_tags["xapp"] = ",".join(cov_chars)
     if not ref_cover_has_entry and cover_bytes:
         try:
-            from inducks_dbi.vision import detect_cover_characters
+            from inducks_dbi.vision.vision import detect_cover_characters
             vis_chars = detect_cover_characters(cover_bytes, min_score=0.55)
             if vis_chars:
                 merged_cov = sorted(set(
@@ -1876,7 +1876,7 @@ def generate_issue_dbi(
     # 7b. Recherche visuelle d'illustrations réutilisées (< 1 page) sur les pages d'articles et de jeux
     if archive:
         try:
-            from .subpage_matcher import match_subpage_in_page
+            from ..vision.subpage_matcher import match_subpage_in_page
             for entry, page in list(zip(issue.entries, entry_pages)):
                 if entry.layout in ("a", "g") or entry.pages == 1:
                     p_txt = " ".join(page_lines.get(page, []))
@@ -2149,7 +2149,7 @@ def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[s
     numéro, « page » = histoire d'après sa première page. None sans correspondance nette, ou si le
     cache n'a pas les tables d'entrées (relancer build_cache.py)."""
     try:
-        from inducks_dbi.covers import find_cover_code, find_story_code
+        from inducks_dbi.vision.covers import find_cover_code, find_story_code
         conn = db.get_official_conn() or db._get_conn()
         query = lambda sql, params=(): conn.execute(sql, params).fetchall()  # noqa: E731
         if not query("SELECT 1 FROM sqlite_master WHERE name = 'inducks_entryurl'"):
@@ -2187,7 +2187,7 @@ def run_dizni_check(dbi_path: str, country: str, full_audit: bool = False) -> No
     """Contrôle de l'index par Dizni (SVN Inducks local).
     Par défaut : validation instantanée (< 1s via `dizni -xuc`).
     Si full_audit=True (--audit) : benchmark différentiel sur tout le SVN (~4 min)."""
-    from . import dizni_check
+    from ..tools import dizni_check
     if full_audit:
         log_progress("\n[*] Audit comparatif complet Dizni (SVN complet, ~4 min)…")
         try:

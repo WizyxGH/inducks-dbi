@@ -4,8 +4,8 @@ from PIL import Image
 import numpy as np
 
 from .ocr_engine import run_ocr_on_pil
-from .inducks_db import InducksDb
-from .accents import packed, plain
+from ..db.inducks_db import InducksDb
+from ..accents import packed, plain
 
 
 def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,

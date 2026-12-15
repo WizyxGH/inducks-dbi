@@ -1,7 +1,7 @@
 import re
 from typing import List, Dict, Set, Optional, Tuple
 from .toc_detector import ParsedSommarioItem
-from .inducks_db import InducksDb
+from ..db.inducks_db import InducksDb
 
 
 def _match_hero_banner(text: str):
@@ -73,7 +73,7 @@ def find_entry_end_page(
     if END_MARKER_REGEX.search(start_txt) or re.search(r"IP-\d+-0[01]", start_txt):
         return start_page
 
-    from .layout_classifier import classify_entry_type
+    from ..vision.layout_classifier import classify_entry_type
     for p_chk in range(start_page + 1, max_end_page + 1):
         chk_lines = page_lines.get(p_chk, [])
         chk_txt = " ".join(chk_lines)
@@ -363,7 +363,7 @@ def detect_story_boundaries(
 
     # 4b. Transition visuelle : fin de rubrique/article/jeu -> retour d'une page BD multi-bandes
     if get_page_bytes:
-        from .layout_classifier import classify_entry_type
+        from ..vision.layout_classifier import classify_entry_type
         prev_was_non_comic = False
         for p in range(2, total_pages + 1):
             p_lines = page_lines.get(p, [])

@@ -10,7 +10,7 @@ import os
 import re
 from typing import Dict, List, Optional, Set, Tuple
 from inducks_dbi.stories import format_fsb_story, format_dbs_story
-from .models import DbiEntry, DbiIssue
+from ..models import DbiEntry, DbiIssue
 
 # Common character code to Italian name mappings for FSB
 IT_CHARACTER_MAP = {

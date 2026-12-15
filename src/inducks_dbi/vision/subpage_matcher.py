@@ -19,7 +19,7 @@ import numpy as np
 import cv2
 from PIL import Image
 
-from .paths import inducks_cache_dir
+from ..paths import inducks_cache_dir
 CACHE_DIR = inducks_cache_dir() / ".ocr_cache" / "subpages"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -36,7 +36,7 @@ def _get_pub_ref_matcher(db=None, country: str = "") -> Optional[Tuple[re.Patter
     alias_to_pcodes: Dict[str, List[str]] = {}
     try:
         if db is None:
-            from .inducks_db import InducksDb
+            from ..db.inducks_db import InducksDb
             db = InducksDb()
         conn = getattr(db, "conn", None) or db._get_conn()
         if conn:
@@ -71,7 +71,7 @@ def extract_referenced_issues_from_text(text: str, db=None, country: str = "") -
         return []
     if db is None:
         try:
-            from .inducks_db import InducksDb
+            from ..db.inducks_db import InducksDb
             db = InducksDb()
         except Exception:
             db = None

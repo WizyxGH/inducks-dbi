@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from inducks_dbi.vision import ArtistStyleDetector, CoverCharacterDetector
+from inducks_dbi.vision.vision import ArtistStyleDetector, CoverCharacterDetector
 
 
 class VisionTests(unittest.TestCase):
@@ -48,7 +48,7 @@ class VisionTests(unittest.TestCase):
                 origin_prototypes=np.array([[1.0, 0.0]], dtype=np.float32),
                 origin_codes=np.array(json.dumps(["W"])),
             )
-            with mock.patch("inducks_dbi.vision._get_dinov2", return_value=(mock.MagicMock(), mock.MagicMock(), "cpu")):
+            with mock.patch("inducks_dbi.vision.vision._get_dinov2", return_value=(mock.MagicMock(), mock.MagicMock(), "cpu")):
                 det = ArtistStyleDetector(npz_path)
             self.assertEqual(det.artists, ["CB", "DR"])
             self.assertEqual(det.origin_codes, ["W"])

@@ -81,7 +81,7 @@ def _country_language_map() -> Dict[str, str]:
         return _COUNTRY_LANG_CACHE
     mapping: Dict[str, str] = {}
     try:
-        from .inducks_db import InducksDb
+        from .db.inducks_db import InducksDb
         conn = InducksDb()._get_conn()
         if conn:
             for c, lang, _ in conn.execute(

@@ -24,8 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
-from .paths import _config as config, inducks_issues_dir
-from . import lines as dbi_lines
+from ..paths import _config as config, inducks_issues_dir
+from .. import lines as dbi_lines
 
 try:
     from src.core.console import paint_line
@@ -554,7 +554,7 @@ def guess_country(path: str) -> Optional[str]:
             pub_candidate = parts[0]
             # Interroger inducks_cache.db via inducks_dbi
             try:
-                from inducks_dbi.inducks_db import InducksDb
+                from inducks_dbi.db.inducks_db import InducksDb
                 conn = InducksDb()._get_conn()
                 if conn:
                     row = conn.execute(

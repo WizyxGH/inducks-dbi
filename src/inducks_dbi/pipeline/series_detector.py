@@ -12,9 +12,9 @@ import re
 import difflib
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict
-from .accents import language, plain
+from ..accents import language, plain
 
-SERIES_FILE = Path(__file__).resolve().parent / "known_series.json"
+SERIES_FILE = Path(__file__).resolve().parent.parent / "data" / "known_series.json"
 
 _CACHED_SERIES: Dict[str, List[Tuple[str, str]]] = {}
 
@@ -30,7 +30,7 @@ def load_series_for_country(country: str = "it") -> List[Tuple[str, str]]:
 
     raw_list: List[str] = []
     try:
-        from .inducks_db import InducksDb
+        from ..db.inducks_db import InducksDb
         conn = InducksDb()._get_conn()
         if conn:
             has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='subseries'").fetchone()
