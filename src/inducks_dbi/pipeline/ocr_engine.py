@@ -136,9 +136,11 @@ def get_ocr(lang: Optional[str] = None, silent: bool = False):
         # Note: enable_mkldnn=False prevents oneDNN memory exhaustion on Windows during long batch runs.
         major = int(str(getattr(paddleocr, "__version__", "3")).split(".")[0] or 3)
         common_kwargs = dict(
+            ocr_version="PP-OCRv4",
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
+            text_det_limit_side_len=960,
             enable_mkldnn=False,
             **(dict(device="cpu") if major >= 3 else dict(use_gpu=False, show_log=False)),
         )
@@ -247,7 +249,7 @@ def _page_worker(args):
         raw_b = archive.get_page_bytes(p - 1)
         img = Image.open(io.BytesIO(raw_b))
         # 1400px max dimension: 3-4x faster than full resolution
-        out[p] = run_ocr_on_pil(img, max_dim=1400, lang=lang, silent=True)
+        out[p] = run_ocr_on_pil(img, max_dim=1024, lang=lang, silent=True)
         img.close()
     archive.close()
     return out
