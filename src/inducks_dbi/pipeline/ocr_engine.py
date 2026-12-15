@@ -128,17 +128,19 @@ def get_ocr(lang: Optional[str] = None, silent: bool = False):
         if not silent:
             print(f"  ⏳ Initialisation du moteur PaddleOCR (lang={target_lang})...", flush=True)
         import logging
+        import paddleocr
         from paddleocr import PaddleOCR
 
         logging.getLogger("ppocr").setLevel(logging.WARNING)
         # Ultra-fast pipeline without unnecessary document rotation/unwarping
         # Note: enable_mkldnn=False prevents oneDNN memory exhaustion on Windows during long batch runs.
+        major = int(str(getattr(paddleocr, "__version__", "3")).split(".")[0] or 3)
         common_kwargs = dict(
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
             use_textline_orientation=False,
             enable_mkldnn=False,
-            use_gpu=False,
+            **(dict(device="cpu") if major >= 3 else dict(use_gpu=False, show_log=False)),
         )
         try:
             instance = PaddleOCR(lang=target_lang, **common_kwargs)
