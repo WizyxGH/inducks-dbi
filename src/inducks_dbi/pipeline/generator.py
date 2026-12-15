@@ -415,8 +415,8 @@ def _resolve_story_characters(
                 hero_code = v_hero
             if v_xapp and "xapp" not in entry_tags:
                 entry_tags["xapp"] = ",".join(sorted(v_xapp))
-        except Exception:
-            pass
+        except Exception as err:
+            log_progress(f"  [i] Vision couverture indisponible ({err})")
 
     if hero_code and hero_code != "--" and "xapp" in entry_tags:
         curr = [x.strip() for x in entry_tags["xapp"].split(",") if x.strip()]
@@ -943,8 +943,8 @@ def generate_issue_dbi(
                 cover_tags["xapp"] = ",".join(merged_cov)
                 if not c_hero and len(vis_chars) == 1:
                     c_hero = vis_chars[0]
-        except Exception:
-            pass
+        except Exception as err:
+            log_progress(f"  [i] Vision couverture indisponible ({err})")
 
     from .metadata_extractor import is_known_publisher, extract_publisher_from_text
     if cover_title and is_known_publisher(cover_title):

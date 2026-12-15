@@ -47,7 +47,12 @@ def _default_models_dir() -> Path:
     env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
     if env_dir:
         return Path(env_dir)
-    return Path(__file__).resolve().parents[4] / "vision" / "pipeline" / "models"
+    apps_root = Path(__file__).resolve().parents[4]
+    for app_name in ("transcript", "vision"):
+        cand = apps_root / app_name / "pipeline" / "models"
+        if cand.exists():
+            return cand
+    return apps_root / "transcript" / "pipeline" / "models"
 
 
 def _default_cover_index_path() -> Optional[Path]:
