@@ -35,11 +35,12 @@ class InducksDb:
         return self._conn
 
     def get_official_conn(self) -> Optional[sqlite3.Connection]:
-        """Retourne une connexion à la base officielle inducks.sqlite (avec tables ISV complètes)."""
+        """Return a connection to the official inducks.sqlite database (with full ISV tables)."""
         if self._official_conn is None:
-            candidates = [
+            from ..paths import _config
+            env_db = _config("INDUCKS_SQLITE_PATH")
+            candidates = ([Path(env_db)] if env_db else []) + [
                 Path(__file__).resolve().parents[5] / "data" / "inducks-db" / "inducks.sqlite",
-                Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
                 Path("data/inducks-db/inducks.sqlite").resolve(),
             ]
             for c in candidates:
@@ -49,8 +50,7 @@ class InducksDb:
         return self._official_conn
 
     def resolve_serial_part(self, pub_code: str, issue_num: str, story_code: str) -> Optional[int]:
-        """Résout le numéro exact de partie (1, 2, 3, 4...) d'une histoire à suivre
-        à partir de l'historique officiel via inducks_dbi.story_rules."""
+        """Resolve the exact serial part number (1, 2, 3, 4...) from issue history via story_rules."""
         conn = self.get_official_conn()
         if not conn:
             return None
@@ -61,7 +61,7 @@ class InducksDb:
             return None
 
     def get_part_lengths(self, story_code: str, total_pages: int) -> Optional[List[int]]:
-        """Retourne le découpage officiel des parties d'une histoire via inducks_dbi.story_rules."""
+        """Return the official part page-count split for a story via story_rules."""
         conn = self.get_official_conn()
         if not conn:
             return None
@@ -270,7 +270,7 @@ class InducksDb:
                 if best_cand and best_ratio >= 0.88:
                     return best_cand
 
-        # Débrayage de bruit en fin de nom (ex: "Andrea Cagol Contatti" -> "Andrea Cagol")
+        # Strip trailing contact/noise words (e.g. "Andrea Cagol Contatti" -> "Andrea Cagol")
         parts = clean_name.split()
         if len(parts) >= 3:
             for sub_len in range(len(parts) - 1, 1, -1):
@@ -335,9 +335,9 @@ class InducksDb:
 
     def find_story_by_title(self, title: str, heroes: Optional[set] = None, target_pages: int = 0, pub_code: str = "") -> Optional[Tuple[str, str]]:
         """
-        Recherche une histoire à partir d'un titre extrait par OCR (exact ou approché / préfixe).
-        Cherche dans entry_titles (titres traduits de toutes éditions) et stories (titres d'origine).
-        Retourne (storycode, canonical_title) ou None.
+        Look up a story from an OCR-extracted title (exact, fuzzy, or prefix match).
+        Searches `entry_titles` (localized titles) and `stories` (original titles).
+        Returns `(storycode, canonical_title)` or None.
         """
         if not title or len(title.strip()) < 3:
             return None
@@ -352,8 +352,7 @@ class InducksDb:
             + (" AND storycode NOT LIKE 'IC%'" if target_pages > 1 else "")
         )
 
-        # 1. Correspondance exacte ou insensible à la casse dans entry_titles
-        # (on écarte les codes techniques de couvertures 'X...'/'FC...'/'BC...', articles 'Q...' et illustrations 'IC...')
+        # 1. Exact/case-insensitive match in entry_titles (excluding cover/article/illustration codes)
         try:
             rows = cur.execute(f"""
                 SELECT storycode, title FROM entry_titles 
@@ -388,7 +387,7 @@ class InducksDb:
         except sqlite3.OperationalError:
             pass
 
-        # 2. Correspondance exacte dans stories
+        # 2. Exact match in stories
         rows = cur.execute(f"""
             SELECT storycode, title FROM stories 
             WHERE LOWER(title) = LOWER(?) AND ({non_story_excl})
@@ -412,7 +411,7 @@ class InducksDb:
                 if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
                     return sc, canon_t
 
-        # 3. Préfixe / faute OCR de 1 lettre (ex: 'Sinar Pengeci' pour 'Sinar Pengecil')
+        # 3. Prefix / 1-letter OCR typo (e.g. 'Sinar Pengeci' for 'Sinar Pengecil')
         if len(t) >= 5:
             try:
                 p_rows = cur.execute(f"SELECT storycode, title FROM entry_titles WHERE title LIKE ? AND ({non_story_excl}) LIMIT 10", (f"{t}%",)).fetchall()
@@ -430,7 +429,7 @@ class InducksDb:
                             return sc, canon_t
                     return p_rows[0]
 
-                # Préfixe tronqué de 1 lettre en cas de dernière lettre manquante/fausse
+                # Prefix truncated by 1 letter in case the trailing character was misread/missing
                 p_rows2 = cur.execute(f"SELECT storycode, title FROM entry_titles WHERE title LIKE ? AND ({non_story_excl}) LIMIT 10", (f"{t[:-1]}%",)).fetchall()
                 if len(p_rows2) == 1:
                     return p_rows2[0]
@@ -613,8 +612,7 @@ class InducksDb:
         if res:
             return res[0]
 
-        # 2. Match normalized altcode (lowercase without spaces or dashes) ; les altcodes gardent
-        # leur tiret (« h2023-614 ») : comparés aussi sans lui (« H-2023-614 » imprimé).
+        # 2. Match normalized altcode (altcodes keep dashes like 'h2023-614', so compare without dashes too)
         norm = re.sub(r"[\s\-_]", "", code).lower()
         cur.execute("SELECT storycode FROM storycodes WHERE altcode = ? OR REPLACE(altcode, '-', '') = ? LIMIT 1",
                     (norm, norm))
@@ -764,9 +762,8 @@ class InducksDb:
         if res:
             return res[0]
 
-        # 6. Code annuel dont la lettre est mal lue (« W 2025-073 ») : le numéro, s'il ne désigne
-        # qu'une histoire ; sinon la lettre lue départage (D 2025-073 / H 2025-073 / HD 2025-073
-        # existent tous) ; à défaut, rien plutôt qu'un code au hasard.
+        # 6. Yearly code with misread prefix letter (e.g. 'W 2025-073'): match by number if unique,
+        # otherwise disambiguate by letter (D/H/HD) or hero; return None rather than guessing.
         m = re.match(r"^([A-Za-z]{1,2})\s*((?:19|20)\d{2}-\d{2,3})$", code)
         if m:
             cur.execute("SELECT DISTINCT storycode FROM storycodes WHERE unpackedcode LIKE ?",
@@ -775,7 +772,7 @@ class InducksDb:
             exact = [sc for sc in found if sc.upper() == f"{m.group(1).upper()} {m.group(2)}"]
             if len(found) == 1 or exact:
                 return (exact or found)[0]
-            # Sinon le héros nommé en tête de page (« DAISY » : H 2025-073, pas D ni HD).
+            # Otherwise disambiguate using the hero named at the top of the page (e.g. DAISY -> H 2025-073).
             by_hero = [sc for sc in found if heroes and self.get_story_details(sc)["hero"] in heroes]
             if len(by_hero) == 1:
                 return by_hero[0]
@@ -790,7 +787,7 @@ class InducksDb:
         conn = self._get_conn()
         cur = conn.cursor()
 
-        # Si le code est un chapeau de numéro (-00) et qu'on cherche une histoire de N pages :
+        # If storycode is an issue-header code (-00) and we are looking for an N-page story:
         if storycode.endswith("-00"):
             prefix = storycode[:-2] + "%"
             cur.execute("""
@@ -872,7 +869,7 @@ class InducksDb:
         return details
 
     def find_latest_story_template(self, title_prefix: str, target_pages: int = 1) -> Optional[Dict[str, any]]:
-        """Retourne les détails du dernier épisode connu d'une série récurrente (pour crédits/layout par défaut)."""
+        """Return details of the latest known episode of a recurring series (for default credits/layout)."""
         try:
             cur = self._get_conn().cursor()
             row = cur.execute(
@@ -959,11 +956,9 @@ class InducksDb:
         return None
 
     def publications_continued_by(self, number: int, date: Optional[str] = None, gap: int = 10) -> List[str]:
-        """Publications dont ce numéro est la suite : un numéro récent (moins d'un an avant
-        le plus récent du dump) entre number - gap et number. Avec une date (AAAA-MM-JJ),
-        ce numéro récent doit la précéder de quatre mois au plus.
-        Sert quand ni le nom du fichier ni son dossier ne nomment la publication :
-        « 3880-81 (28-10-2026) » suit fr/JM 3876-77 du 30/09 ; it/TL en est à 3700."""
+        """Publications this issue continues: a recent issue (within 1 year before the dump's latest)
+        between `number - gap` and `number` (and within 4 months before `date` if given).
+        Used when neither filename nor folder names the publication."""
         conn = self._get_conn()
         newest = conn.execute("SELECT MAX(issuedate) FROM issues WHERE issuedate < '9999'").fetchone()[0] or ""
         if not newest:
@@ -983,10 +978,8 @@ class InducksDb:
         return sorted(p for p, _ in rows)
 
     def resolve_hero(self, text: str, lang: str) -> str:
-        """Code du personnage annoncé en tête d'histoire (« MICKEY », « DAISY », « RIRI, FIFI
-        ET LOULOU »), d'après ses noms Inducks dans la langue du numéro : nom identique, ou nom
-        dont il reprend tous les mots substantifs (« Mickey » pour « Mickey Mouse »). Parmi plusieurs
-        personnages, celui qui est le plus souvent héros d'histoire. Vide si rien ne correspond."""
+        """Hero code for the character named at the top of a story in the issue's language.
+        Matches exact or subset of substantive words, breaking ties by hero frequency; empty if none."""
         STOPWORDS = {
             "walt", "disney", "waltdisney", "panini", "comics", "presente", "presents",
             "una", "un", "uno", "il", "lo", "la", "i", "gli", "le", "di", "da", "del", "della",
@@ -1028,9 +1021,8 @@ class InducksDb:
         return max(matches)[1] if matches else ""
 
     def issue_code(self, pub_code: str, issue_num: str) -> str:
-        """Code Inducks du numéro sans le pays, espacement compris (« PM  350 », « JM 3880-81 »).
-        Celui du dump s'il connaît le numéro, sinon l'espacement habituel de la publication pour
-        un numéro de même longueur (deux magazines ne partagent jamais un code)."""
+        """Inducks issue code without country prefix, preserving spacing ('PM  350', 'JM 3880-81').
+        Uses the dump's code if known, otherwise infers spacing from same-length issues."""
         cur = self._get_conn().cursor()
         row = cur.execute("SELECT issuecode FROM issues WHERE publicationcode = ? AND issuenumber = ? LIMIT 1",
                           (pub_code, issue_num)).fetchone()
@@ -1044,9 +1036,8 @@ class InducksDb:
         return f"{short}{' ' * max(1, gap)}{issue_num}"
 
     def cover_code_prefix(self, pub_code: str) -> str:
-        """Préfixe des codes de couverture d'une publication : « FC » pour fr/JM (FC JM 3880-81),
-        « IC » pour it/TL. Celui des couvertures déjà indexées du même sigle quand il est unique,
-        sinon la lettre du pays (le sigle seul est ambigu : MM existe aux États-Unis et ailleurs)."""
+        """Cover code prefix for a publication ('FC' for fr/JM, 'IC' for it/TL).
+        Uses existing indexed covers if unambiguous, otherwise falls back to country."""
         country, short = pub_code.split("/", 1)
         rows = self._get_conn().execute(
             "SELECT DISTINCT substr(storycode, 1, 2) FROM storycodes WHERE storycode GLOB ?",

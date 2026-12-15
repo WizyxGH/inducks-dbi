@@ -1,28 +1,45 @@
 import functools
 import os
 import re
-import unicodedata
 from typing import Optional, Tuple, List, Dict
 
-
-def _strip_accents(text: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFD", text or "") if not unicodedata.combining(c))
+from ..accents import plain as _strip_accents
 
 
-MONTHS_MAP: Dict[str, str] = {
-    "janvier": "01", "fevrier": "02", "mars": "03", "avril": "04", "mai": "05", "juin": "06",
-    "juillet": "07", "aout": "08", "septembre": "09", "octobre": "10", "novembre": "11", "decembre": "12",
-    "january": "01", "february": "02", "march": "03", "april": "04", "may": "05", "june": "06",
-    "july": "07", "august": "08", "september": "09", "october": "10", "november": "11", "december": "12",
-    "gennaio": "01", "febbraio": "02", "marzo": "03", "aprile": "04", "maggio": "05", "giugno": "06",
-    "luglio": "07", "agosto": "08", "settembre": "09", "ottobre": "10", "dicembre": "12",
-    "januar": "01", "februar": "02", "marz": "03", "maerz": "03", "juni": "06",
-    "juli": "07", "oktober": "10", "dezember": "12",
-    "enero": "01", "febrero": "02", "abril": "04", "mayo": "05", "junio": "06",
-    "julio": "07", "septiembre": "09", "octubre": "10", "noviembre": "11", "diciembre": "12",
-    "janeiro": "01", "fevereiro": "02", "junho": "06", "julho": "07", "outubro": "10", "dezembro": "12",
-    "januari": "01", "februari": "02", "maart": "03", "mei": "05", "augustus": "08",
-}
+def _load_months_map() -> Dict[str, str]:
+    import calendar
+    months: Dict[str, str] = {}
+    for arr in (calendar.month_name, calendar.month_abbr):
+        for num in range(1, 13):
+            key = str(arr[num]).lower().strip(".")
+            if len(key) >= 3:
+                months.setdefault(key, f"{num:02d}")
+    try:
+        from babel.dates import get_month_names
+        from ..accents import _country_language_map
+        from ..db.inducks_db import DB_PATH
+        import os
+
+        locs = set()
+        if os.path.exists(DB_PATH):
+            locs = {lang.split("-")[0].lower() for lang in _country_language_map().values() if lang}
+        if not locs:
+            locs = {"fr", "en", "it", "de", "es", "pt", "nl", "da", "sv", "nb", "fi", "pl", "cs", "hu", "ro", "el", "ru", "id", "vi"}
+        for loc in locs:
+            try:
+                for width in ("wide", "abbreviated"):
+                    for num, name in get_month_names(width, locale=loc).items():
+                        key = _strip_accents(str(name)).lower().strip(".")
+                        if len(key) >= 3:
+                            months.setdefault(key, f"{int(num):02d}")
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return months
+
+
+MONTHS_MAP: Dict[str, str] = _load_months_map()
 
 _FALLBACK_PUBLISHERS: List[str] = [
     "Panini Comics", "Panini", "Arnoldo Mondadori Editore", "Mondadori", "Disney Hachette Presse",
@@ -33,7 +50,7 @@ _FALLBACK_PUBLISHERS: List[str] = [
 
 
 def _load_known_publishers() -> List[str]:
-    """Charge les éditeurs connus depuis inducks_publisher (inducks.sqlite) avec repli léger."""
+    """Load known publishers from inducks_publisher (inducks.sqlite) with lightweight fallback."""
     try:
         from ..db.inducks_db import InducksDb
         db = InducksDb()
@@ -154,7 +171,7 @@ def extract_date_from_text(text: str, filter_promo: bool = True) -> Optional[str
     if m_copy and not is_promo_date(m_copy.start()):
         return m_copy.group(1)
 
-    # 5. Repli multilingue via dateparser (200+ langues) si installé
+    # 5. Multilingual fallback via dateparser (200+ languages) if installed
     try:
         from dateparser.search import search_dates
         found = search_dates(
@@ -187,7 +204,7 @@ _RE_BARE_PRICE = re.compile(r"(?<![#\d])([0-9]{1,3}[.,][0-9]{2})\b")
 
 
 def _extract_currency_token(price_str: str) -> str:
-    """Extrait le symbole/code devise normalisé depuis un prix Inducks."""
+    """Extract normalized currency symbol/code from an Inducks price string."""
     m = _PRICE_TOKEN_RE.search(price_str or "")
     if not m:
         return ""
@@ -204,7 +221,7 @@ def _extract_currency_token(price_str: str) -> str:
 
 @functools.lru_cache(maxsize=256)
 def _publication_currency(pub_code: str) -> str:
-    """Déduit la devise habituelle d'une publication depuis les derniers numéros dans Inducks."""
+    """Infer a publication's usual currency from its recent Inducks issues."""
     if not pub_code:
         return ""
     try:
@@ -233,7 +250,7 @@ def _publication_currency(pub_code: str) -> str:
 
 
 def _match_explicit_currency(text: str, country: str, default_curr: str) -> Optional[str]:
-    """Reconnaît un prix accompagné d'un symbole ou code devise explicite."""
+    """Match a price accompanied by an explicit currency symbol or code."""
     m_p = _RE_UK_PENCE.search(text)
     if m_p and (country in ("uk", "gb", "") or "pence" in text.lower()):
         return f"{m_p.group(1)}p"
@@ -276,7 +293,7 @@ def _match_explicit_currency(text: str, country: str, default_curr: str) -> Opti
     if m_ff and country in ("fr", "be", ""):
         return f"{m_ff.group(1)} F"
 
-    # Repli multidevises via price-parser si installé
+    # Multi-currency fallback via price-parser if installed
     try:
         from price_parser import Price
         parsed = Price.fromstring(text)
@@ -291,7 +308,7 @@ def _match_explicit_currency(text: str, country: str, default_curr: str) -> Opti
 
 
 def _match_bare_decimal_price(text: str, default_curr: str) -> Optional[str]:
-    """Repli sur la devise Inducks de la publication si un prix décimal nu apparaît."""
+    """Fall back to the publication's Inducks currency when a bare decimal price appears."""
     if not default_curr:
         return None
     m_bare = _RE_BARE_PRICE.search(text)
@@ -392,7 +409,7 @@ def search_metadata_across_pages(
     return found_date, found_price
 
 
-# Catalogue unifié des éditeurs (chargé depuis issue_index.mjs / inducks_publisher.isv ci-dessus)
+# Unified publisher catalog (loaded from inducks_publisher above)
 _KNOWN_PUBLISHERS_CLEAN = [
     re.sub(r"[^\w\s]", "", _strip_accents(pub)).lower().strip()
     for pub in KNOWN_PUBLISHERS
@@ -432,12 +449,11 @@ def extract_printed_folio(lines: List[str], scan_page_index: int) -> Optional[in
     if not lines:
         return None
 
-    # Les folios imprimés apparaissent généralement sur les dernières lignes (bas de page)
-    # ou très isolés. On privilégie les 6 dernières lignes de texte OCR.
+    # Printed folios usually appear on the bottom/isolated lines; prefer the last 6 OCR lines.
     candidates = lines[-6:] if len(lines) >= 6 else lines
     for line in reversed(candidates):
         raw = line.strip()
-        # Numéro isolé (ex: '17', '19', '5', '10') ou précédé de p./pag.
+        # Standalone number (e.g. '17', '19') or prefixed with p./pag.
         m = re.fullmatch(r"(?:(?:p\.|pag\.|page)\s*)?(\d{1,3})", raw, re.IGNORECASE)
         if m:
             val = int(m.group(1))

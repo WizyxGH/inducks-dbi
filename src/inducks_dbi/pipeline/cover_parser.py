@@ -1,4 +1,4 @@
-"""Extraction des métadonnées de couverture (publication, numéro, date, prix)."""
+"""Cover metadata extraction (publication, issue number, date, price)."""
 
 from datetime import date as _date
 import json
@@ -24,23 +24,14 @@ _COVER_ISSUE_NUM_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Abréviations courtes ambiguës (lorsqu'un fichier est nommé uniquement ex. "JDM 3880" ou "JP 1")
-_AMBIGUOUS_SHORT_TOKENS = {
-    "JDM": "fr/JM",
-    "JP": "fr/JP",
-    "LTB": "de/LTB",
-    "TL": "it/TL",
-    "DNO": "it/DNO",
-}
-
 
 def _publication_overrides_path() -> str:
-    """Emplacement de la table fichier -> code publication (configurable)."""
+    """Location of the filename -> publication code override table."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "publication_overrides.json")
 
 
 def load_publication_overrides() -> Dict[str, str]:
-    """Lit la table fichier -> code publication (fichier JSON, rien d'écrit en dur)."""
+    """Load the filename -> publication code override table from JSON."""
     path = _publication_overrides_path()
     if not os.path.exists(path):
         return {}
@@ -58,7 +49,7 @@ def _strip_filename_dates(text: str) -> str:
 
 
 def _scan_image_for_issue_number(img_bytes: bytes, lang_hint: str) -> Tuple[str, str]:
-    """Scanne une image à haute résolution (latin d'abord si non-latin) et retourne (numéro, texte_ocr)."""
+    """Scan image at high resolution (Latin first if non-Latin) and return (issue_num, ocr_text)."""
     scan_langs = ["latin", lang_hint] if is_non_latin_lang(lang_hint) else [lang_hint]
     for s_lang in scan_langs:
         texts = ocr_bytes_region(img_bytes, max_dim=1400, lang=s_lang)
@@ -82,7 +73,7 @@ def _parse_iso_date(text: str) -> Optional[_date]:
 
 
 def estimate_issue_number_by_date(db: Optional[InducksDb], pub_code: str, issdate: str) -> Optional[int]:
-    """Estime le numéro à partir de la date et de la périodicité médiane des derniers numéros Inducks."""
+    """Estimate issue number from date and median periodicity of recent Inducks issues."""
     target = _parse_iso_date(issdate)
     if not db or not pub_code or not target:
         return None
@@ -128,7 +119,7 @@ def estimate_issue_number_by_date(db: Optional[InducksDb], pub_code: str, issdat
 
 
 def scan_indicia_issue_number(archive, pub_code: str, total_pages: int) -> str:
-    """Cherche un numéro explicite (#150, N° 150, ΤΕΥΧΟΣ 150...) sur les pages 2 à 5 (sommaire / ours)."""
+    """Search pages 2..5 (TOC / colophon) for an explicit issue number (#150, N° 150, etc.)."""
     issue_ocr_lang = pub_code.split("/")[0].lower() if pub_code else "latin"
     for p_idx in range(1, min(5, total_pages)):
         num, _ = _scan_image_for_issue_number(archive.get_page_bytes(p_idx), issue_ocr_lang)
@@ -157,7 +148,7 @@ def parse_cover_metadata(cover_bytes: bytes, fallback_path: str, db: Optional[In
     price = ""
     name_date = None
 
-    # --- TIER 0: MOTEUR CENTRALISÉ INDUCKS RESOLVER (JavaScript / dump officiel / inducks_issue) ---
+    # --- TIER 0: CENTRALIZED INDUCKS RESOLVER ---
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src" / "core"))
         from inducks_resolver import identify
@@ -170,7 +161,7 @@ def parse_cover_metadata(cover_bytes: bytes, fallback_path: str, db: Optional[In
     except Exception:
         pass
 
-    # --- TIER 1: EXTRACTION PAR PRÉFIXE NORMALISÉ OU CODE COURT INDUCKS ---
+    # --- TIER 1: NORMALIZED PREFIX OR SHORT INDUCKS CODE ---
     if not pub_code or not issue_num:
         # Case A: Standard normalized syntax (e.g. "it_TL_3407", "de_LTB_221", "fr_JP_1")
         m_norm = re.match(r"^([a-z]{2})[_\s]+([a-z0-9]+)[_\s]+([0-9]+(?:-[0-9]+|[A-Za-z]+)?)\b", clean_fn, re.IGNORECASE)
@@ -262,12 +253,6 @@ def parse_cover_metadata(cover_bytes: bytes, fallback_path: str, db: Optional[In
                     pub_code = _code
                     break
 
-        if not pub_code:
-            fn_tokens = re.split(r"[\s\-_]+", fn_upper)
-            for tok in fn_tokens:
-                if tok in _AMBIGUOUS_SHORT_TOKENS:
-                    pub_code = _AMBIGUOUS_SHORT_TOKENS[tok]
-                    break
         if not pub_code and db:
             parent_name = os.path.basename(os.path.dirname(fallback_path))
             if parent_name:
@@ -311,7 +296,7 @@ def parse_cover_metadata(cover_bytes: bytes, fallback_path: str, db: Optional[In
                 issue_num = found_num
                 full_text = f"{full_text} {extra_joined}".strip()
 
-    # Si toujours pas de publication : recherche parmi les séries qui continuent ce numéro
+    # If still no publication: search among series that continue this issue number
     if not pub_code:
         name_date = extract_date_from_text(clean_fn, filter_promo=False) or extract_date_from_text(folder_upper, filter_promo=False) or None
 

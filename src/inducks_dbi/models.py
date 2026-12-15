@@ -10,8 +10,8 @@ class DbiEntry:
     entry_code: str       # e.g. "TL 3407p009" (padded to 12 chars in output)
     story_code: str       # e.g. "I TL 3407-1P" or "IC TL 3407" (padded to 14 chars)
     pages: int            # Page count (2 chars in output)
-    broken_pages: str = " "   # " " ou "+", "h", "q", "d" ; "1/12" passe en [brokpg:1/12]
-    layout: str = ""      # pagel : vide = disposition par défaut (4 bandes) ou celle de l'histoire
+    broken_pages: str = " "   # " " or "+", "h", "q", "d"; "1/12" goes into [brokpg:1/12]
+    layout: str = ""      # pagel: empty = default layout (4 rows) or story default
     plot: str = ""        # 3 or 4-char creator code or "" (4 chars)
     writ: str = ""        # 3 or 4-char creator code or "" (4 chars)
     art: str = ""         # 3 or 4-char creator code or "" (4 chars)
@@ -50,19 +50,17 @@ class DbiEntry:
             sc = "->".ljust(14)
             self.tags["storycode"] = self.story_code
 
-        # Bolderbast (xh7111 & règle Dizni #294) :
-        # - Si une colonne 4-car (plot, writ, art, ink) possède une abréviation officielle Inducks
-        #   <= 4 caractères (ex: MBo, AFi, GBr, SZi, AFr), l'abréviation figure directement dans
-        #   la colonne fixe et AUCUNE balise [role:...] ne doit être émise.
-        # - Si le nom dépasse 4 caractères ou multi-auteurs, la colonne contient '->' et le nom
-        #   complet est placé en balise [role:Nom].
+        # Bolderbast (xh7111 & Dizni rule #294):
+        # - If a 4-char role column has an official Inducks code <= 4 chars, it goes in the
+        #   fixed column and NO [role:...] tag may be emitted.
+        # - If the name is > 4 chars or multi-author, the column holds '->' and the full name
+        #   is placed in [role:Name].
         for role_field in ("plot", "writ", "art", "ink"):
             val = getattr(self, role_field, "").strip()
             if val and len(val) <= 4 and val != "->":
                 self.tags.pop(role_field, None)
 
-        # Règle Dizni #210 : si un hero est spécifié (et ne se termine pas par ! ou ) ou -),
-        # il doit obligatoirement figurer dans [xapp:...]
+        # Dizni rule #210: if hero is set (and doesn't end with !, ) or -), it must appear in [xapp:...]
         h_clean = self.hero.strip().rstrip("!)?-")
         if h_clean and h_clean != "--":
             cur_xapp = [x.strip() for x in self.tags.get("xapp", "").split(",") if x.strip()]
@@ -73,8 +71,7 @@ class DbiEntry:
 
         def column(name: str, value: str, width: int) -> str:
             value = (value or "").strip()
-            # Si une balise explicite existe pour ce rôle (ex: [writ:Alex Bertani,Luca Barbieri]),
-            # la colonne 4-caractères pointe vers la balise avec '->' et la balise est conservée.
+            # If an explicit tag exists for this role, the 4-char column points to it with '->'.
             if name in self.tags and self.tags[name]:
                 return "->".ljust(width)
             if value and len(value) <= width and value != "->":
@@ -103,7 +100,7 @@ class DbiEntry:
         prefix = f"{ec}{sc}{pg}{bp}{pl}{sp}{c_plot}{c_writ}{c_art}{c_ink}{c_hero}"
         assert len(prefix) == 52, f"Prefix length must be 52, got {len(prefix)}"
 
-        # Titre en position 53, juste après la colonne hero, puis les champs [x:y] (xh7111).
+        # Title starts at col 53, right after hero, followed by [x:y] tags (xh7111).
         tags = [f"[{k}:{str(v).strip()}]" for k, v in self.tags.items() if v is not None and str(v).strip()]
         return (prefix + " ".join(filter(None, [self.title.strip()] + tags))).rstrip()
 
@@ -135,11 +132,11 @@ class DbiIssue:
     pages: int = 0        # Total physical pages
     price: str = ""       # e.g. "EUR 3.00"
     comment: str = ""     # Optional editorial comments
-    publisher: str = ""   # Éditeur (ex: "Egmont Ehapa Media", "Panini Comics", "Disney Hachette")
-    issue_code: str = ""  # code Inducks sans le pays, espacement compris (« PM  350 »)
-    issue_title: str = "" # Titre spécifique du numéro / volume
-    publication_title: str = "" # Nom complet de la publication si nouvelle série
-    is_new_publication: bool = False # Si True, précède de l'en-tête h2 de la publication
+    publisher: str = ""   # e.g. "Egmont Ehapa Media", "Panini Comics", "Disney Hachette"
+    issue_code: str = ""  # Inducks issue code without country, spacing preserved (e.g. "PM  350")
+    issue_title: str = "" # Issue/volume-specific title
+    publication_title: str = "" # Full publication name if new series
+    is_new_publication: bool = False # If True, emit h2 publication header line
     entries: List[DbiEntry] = field(default_factory=list)
 
     def header_issue_code(self) -> str:
@@ -167,7 +164,7 @@ class DbiIssue:
 
         lines = []
 
-        # Ligne h2 (nouvelle publication ou sous-série)
+        # h2 line (new publication or subseries)
         if self.is_new_publication:
             h2_code = pub[:12].ljust(12)
             h2_title = f" {self.publication_title}".rstrip() if self.publication_title else ""
@@ -177,8 +174,8 @@ class DbiIssue:
             h2_tag_str = f" {' '.join(h2_tags)}" if h2_tags else ""
             lines.append(f"{h2_code} h2{h2_title}{h2_tag_str}")
 
-        # Ligne h3 (xh7111) : 'h' en position 14, niveau en 15, titre puis champs dès la
-        # position 17. Ordre des champs des index officiels : issdate, price, inx, pages.
+        # h3 line (xh7111): 'h' at col 14, level at 15, title then fields from col 17.
+        # Official field order: issdate, price, inx, pages.
         tags = []
         if self.issue_date:
             tags.append(f"[issdate:{self.issue_date}]")

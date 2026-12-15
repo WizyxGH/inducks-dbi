@@ -26,7 +26,7 @@ _DB_PATTERNS_CACHE: Dict[str, List[Tuple[re.Pattern, str]]] = {}
 
 
 def _expand_character_variants(clean_name: str) -> List[str]:
-    """Génère les variantes d'un nom Inducks (forme complète + prénom/surnom sans particule)."""
+    """Generate variants of an Inducks character name (full name + first name/nickname without particle)."""
     variants = [clean_name]
     words = clean_name.split()
     if len(words) >= 2:

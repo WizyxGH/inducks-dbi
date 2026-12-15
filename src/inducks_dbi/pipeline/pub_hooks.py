@@ -19,10 +19,8 @@ from PIL import Image
 
 from .disney_filter import _AD_PROMO_RE
 from ..db.inducks_db import InducksDb
-from ..models import DbiEntry, DbiIssue
+from ..models import DbiEntry
 from .ocr_engine import ocr_bytes_region, ocr_top_header, run_ocr_on_pil
-from .series_detector import detect_series_in_lines, split_series_and_title
-from .splash_extractor import extract_splash_info
 
 _SKETCH_RE = re.compile(
     r"prima\s+della\s+copertina|bozzetto(?:\s+di|\s+della)?\s+copertina|crayonné(?:\s+de\s+(?:la\s+)?)?couverture",
@@ -41,7 +39,7 @@ def add_p2_illustration(
     total_pages: int,
     add_entry: Callable[[DbiEntry, int], None],
 ) -> None:
-    """Ajoute l'illustration fixe de page 2 sur Topolino (hors publicité)."""
+    """Add the fixed page-2 illustration on Topolino (excluding ads)."""
     if short_pub != "TL" or total_pages < 4:
         return
     p2_bytes = archive.get_page_bytes(1)
@@ -77,7 +75,7 @@ def add_p3_gag(
     detect_gag_chars: Callable[..., List[str]],
     add_entry: Callable[[DbiEntry, int], None],
 ) -> None:
-    """Détecte le gag récurrent de page 3 sur Topolino (« Che aria tira... »)."""
+    """Detect the recurring page-3 gag on Topolino ('Che aria tira...')."""
     if short_pub != "TL" or total_pages < 3:
         return
     p3_bytes = archive.get_page_bytes(2)
@@ -130,7 +128,7 @@ def detect_cover_sketch(
     add_entry: Callable[[DbiEntry, int], None],
     log_progress: Callable[[str], None],
 ) -> Tuple[Optional[int], str]:
-    """Détecte le crayonné/bozzetto de couverture (pages 4..8) et retourne (page, c_art)."""
+    """Detect cover sketch/bozzetto (pages 4..8) and return (page, c_art)."""
     for p_chk in range(4, min(9, total_pages + 1)):
         p_txt = " ".join(page_lines.get(p_chk, []))
         if not _SKETCH_RE.search(p_txt):
@@ -172,7 +170,7 @@ def detect_editorial(
     add_entry: Callable[[DbiEntry, int], None],
     log_progress: Callable[[str], None],
 ) -> Optional[int]:
-    """Détecte l'éditorial (pages 4..6) et retourne son numéro de page."""
+    """Detect editorial page (pages 4..6) and return its page number."""
     for p_chk in range(4, min(7, total_pages + 1)):
         p_txt = " ".join(page_lines.get(p_chk, []))
         if not _EDITORIAL_RE.search(p_txt):
@@ -204,80 +202,6 @@ def detect_editorial(
     return None
 
 
-def detect_last_page_gag(
-    archive,
-    issue: DbiIssue,
-    page_lines: Dict[int, List[str]],
-    total_pages: int,
-    pub_code: str,
-    short_pub: str,
-    issue_num: str,
-    lang: str,
-    db: InducksDb,
-    detect_gag_chars: Callable[..., List[str]],
-    add_entry: Callable[[DbiEntry, int], None],
-) -> None:
-    """Détecte le gag de dernière page BD (ex. Topolino p. 162)."""
-    if short_pub != "TL" or total_pages < 162:
-        return
-    last_gag_p = 162
-    last_gag_bytes = archive.get_page_bytes(last_gag_p - 1)
-    last_splash = extract_splash_info(last_gag_bytes, last_gag_p, db)
-    if not (last_splash.get("story_code") or last_splash.get("printed_code")):
-        return
-
-    last_lines = page_lines.get(last_gag_p, [])
-    sc = last_splash.get("story_code") or f"I {short_pub} {issue_num}-01"
-    det = db.get_story_details(sc)
-    xapp_g = det["xapp"]
-    if not xapp_g:
-        chars_g = detect_gag_chars(last_lines, lang=lang, db=db)
-        if chars_g:
-            xapp_g = ",".join(chars_g)
-
-    pub_country = pub_code.split("/")[0].lower()
-    ser_found, ep_cand = detect_series_in_lines(last_lines, country=pub_country)
-    if not ser_found and last_splash.get("title"):
-        ser_found, ep_cand = split_series_and_title(last_splash["title"], country=pub_country)
-
-    gag_title = ep_cand or last_splash.get("title") or ""
-    if gag_title and ser_found:
-        gag_title = re.sub(re.escape(ser_found) + r"\s*[:\-\s]\s*", "", gag_title, flags=re.I).strip()
-
-    existing_gag = next((e for e in issue.entries if e.entry_code.endswith(f"p{last_gag_p:03d}")), None)
-    if existing_gag:
-        existing_gag.pages = 1
-        if not existing_gag.story_code or existing_gag.story_code.endswith("-?"):
-            existing_gag.story_code = sc
-        if not existing_gag.hero or existing_gag.hero == "MM":
-            existing_gag.hero = det["hero"] or ("US" if "deposito" in (ser_found or "").lower() else "")
-        if xapp_g and not existing_gag.tags.get("xapp"):
-            existing_gag.tags["xapp"] = xapp_g
-        if ser_found and "ser" not in existing_gag.tags:
-            existing_gag.tags["ser"] = ser_found
-        if gag_title and (not existing_gag.title or existing_gag.title.lower() == (ser_found or "").lower()):
-            existing_gag.title = gag_title
-    else:
-        gag_tags = {"xapp": xapp_g} if xapp_g else {}
-        if ser_found:
-            gag_tags["ser"] = ser_found
-        add_entry(
-            DbiEntry(
-                entry_code=f"{short_pub} {issue_num}p{last_gag_p:03d}",
-                story_code=sc,
-                pages=1,
-                layout="3",
-                plot=det["plot"] or last_splash.get("plot", ""),
-                writ=det["writ"] or last_splash.get("writ", ""),
-                art=det["art"] or last_splash.get("art", ""),
-                hero=det["hero"] or ("US" if "deposito" in (ser_found or "").lower() else "DD"),
-                title=gag_title,
-                tags=gag_tags,
-            ),
-            last_gag_p,
-        )
-
-
 def apply_pre_toc_hooks(
     archive,
     db: InducksDb,
@@ -287,7 +211,7 @@ def apply_pre_toc_hooks(
     detect_gag_chars: Callable[..., List[str]],
     add_entry: Callable[[DbiEntry, int], None],
 ) -> None:
-    """Exécute les hooks spécifiques avant l'analyse du sommaire (p.2 et p.3)."""
+    """Run publication-specific hooks before TOC analysis (p.2 and p.3)."""
     add_p2_illustration(archive, db, short_pub, issue_num, total_pages, add_entry)
     add_p3_gag(archive, db, short_pub, issue_num, total_pages, detect_gag_chars, add_entry)
 
@@ -305,7 +229,7 @@ def apply_post_toc_hooks(
     add_entry: Callable[[DbiEntry, int], None],
     log_progress: Callable[[str], None],
 ) -> Tuple[Optional[int], Optional[int], str]:
-    """Exécute les hooks de début de numéro (crayonné de couverture + éditorial)."""
+    """Run early-issue hooks (cover sketch + editorial)."""
     cover_sketch_p, c_art = detect_cover_sketch(
         page_lines, total_pages, pub_code, short_pub, issue_code, cover_story_code, c_art, c_hero, db, add_entry, log_progress
     )

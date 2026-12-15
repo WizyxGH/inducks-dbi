@@ -1,17 +1,10 @@
-"""Proposition de correction de l'index d'un numéro déjà présent sur Inducks, à partir de l'index
-seul (aucun scan) : python dbi_fix.py fr/JM 3880-81 [--outdir <dossier>]
+"""Propose index fixes for an issue already on Inducks, from the index alone (no scans):
+python dbi_fix.py fr/JM 3880-81 [--outdir <dir>]
 
-1. Le bloc officiel du numéro est lu dans le SVN Inducks local (INDUCKS_SVN_DIR), jamais modifié.
-2. Dizni le recopie (« -xuc -h », DBFileImprover) : les corrections qu'il sait faire y sont
-   marquées « [/`… changed, was: …] » et sont listées. Le reste de sa copie (ordre des balises,
-   espaces) n'est que cosmétique : le bloc proposé part de l'index officiel, pour un diff lisible.
-3. Corrections tirées de la base Inducks, chacune justifiée :
-   - code d'histoire mal espacé (« I PKA 42-1 » au lieu de « I PKA  42-1 ») ;
-   - bandes par page (pagel) vides alors que l'histoire garde son nombre de pages (rowsperpage),
-     quand les autres histoires du numéro ont la leur (sinon c'est l'usage de la publication).
-4. Les messages de Dizni sur ce numéro (référence du contrôle, en cache) sont listés : ceux
-   qu'aucune règle ne corrige restent à traiter à la main.
-Le bloc proposé est écrit dans --outdir (défaut : dossier courant), avec la liste des changements.
+1. Reads the official block from local Inducks SVN (INDUCKS_SVN_DIR), never modifying it.
+2. Runs Dizni ('-xuc -h', DBFileImprover) to list its auto-fixes while keeping official formatting.
+3. Applies database-backed fixes (storycode spacing, missing pagel when the indexer uses it).
+4. Lists remaining Dizni messages for manual review.
 """
 import argparse
 import os
@@ -41,7 +34,7 @@ def find_official(country: str, issue: str) -> Tuple[Path, L.Block]:
 
 
 def dizni_copy(path: Path, country: str, block: L.Block) -> L.Block:
-    """Le bloc tel que Dizni le recopie (« improved copy »), lu dans le .cpy qu'il écrit."""
+    """The block as Dizni copies it ('improved copy'), read from the .cpy file it writes."""
     work = Path(tempfile.mkdtemp(dir=D.cache_dir(), prefix="fix_"))
     try:
         shutil.copy2(path, work / path.name)
@@ -66,13 +59,12 @@ def with_field(line: str, name: str, value: str) -> str:
 
 
 def rule_corrections(block: L.Block) -> Tuple[L.Block, List[str]]:
-    """Corrections que la base Inducks justifie, ligne par ligne."""
+    """Line-by-line fixes justified by the Inducks database."""
     changes: List[str] = []
     if not os.path.exists(DB_PATH):
         return block, [f"base Inducks locale absente ({DB_PATH}) : règles non appliquées"]
     conn = sqlite3.connect(DB_PATH)
-    # pagel n'est proposé que si l'indexeur de ce numéro le remplit d'habitude : certaines
-    # publications le laissent vide quand il vaut 4 (fr/JM), d'autres l'écrivent toujours (de/LTB 3).
+    # Only propose pagel if this issue's indexer normally fills it (some pubs omit 4, others always write it).
     stories = [e for e in block.entries() if e["pages"].isdigit() and int(e["pages"]) > 0
                and e["pagel"] not in ("c", "i", "t", "a", "g")]
     pagel_used = bool(stories) and sum(1 for e in stories if e["pagel"]) * 2 >= len(stories)

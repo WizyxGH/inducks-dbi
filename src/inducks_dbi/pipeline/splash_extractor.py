@@ -4,7 +4,7 @@ from PIL import Image
 
 from .ocr_engine import run_ocr_on_pil
 from ..db.inducks_db import InducksDb
-from ..accents import packed
+from ..accents import fuzzy_ratio, packed
 
 _AUTHOR_STOP_RE = re.compile(
     r"(?:\b|[-–—]\s*)(?:"
@@ -63,7 +63,7 @@ def _get_pub_prov_regex(db: Optional[InducksDb]) -> Optional[re.Pattern]:
 
 
 def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str, str]:
-    """Extrait le code imprimé (et éventuellement le storycode) depuis le texte OCR d'une page."""
+    """Extract printed code (and optionally storycode) from a page's OCR text."""
     # A) Explicit "Code de l'histoire: D 91249", "Story code:", etc.
     m_exp = re.search(
         r"(?:code(?:\s+de\s+l'histoire|\s+histoire)?|story\s*code)\s*[:=\-]\s*([A-Za-z0-9\- /]+)",
@@ -75,12 +75,14 @@ def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str,
         if len(c_cand) >= 3:
             return c_cand, ""
 
-    # B) Italian printed code: IP-3407-1, 1P-3407-01
-    m_code = re.search(r"\b([I1]P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
+    # B) Italian printed code: IP-3407-1, 1P-3407-01, or truncated P-3521-01
+    m_code = re.search(r"\b([I1]?P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
     if m_code:
         p_code = m_code.group(1).upper().replace("_", "-").replace(" ", "-")
         if p_code.startswith("1P"):
             p_code = "IP" + p_code[2:]
+        elif p_code.startswith("P-"):
+            p_code = "I" + p_code
         m_suf = re.match(r"^(IP-\d+-)(.+)$", p_code)
         if m_suf:
             suffix_map = {"Y": "4", "I": "1", "O": "0"}
@@ -147,6 +149,217 @@ def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str,
     return "", ""
 
 
+def _extract_margin_printed_code(img: Image.Image, full_text: str, page_num: int) -> str:
+    """Extract a vertical printed code from left/right gutter margins."""
+    if not (
+        page_num <= 5
+        or any(kw in full_text for kw in ("dich", "Ngui", "SCROOGE", "DONALD", "MICKEY", "MIM", "WALT", "DISNEY"))
+    ):
+        return ""
+    w, h = img.size
+    for box, rot in [
+        ((0, int(h * 0.15), int(w * 0.09), int(h * 0.60)), -90),
+        ((int(w * 0.91), int(h * 0.15), w, int(h * 0.60)), 90),
+    ]:
+        margin_crop = img.crop(box).rotate(rot, expand=True)
+        for ml in run_ocr_on_pil(margin_crop, max_dim=max(margin_crop.size)):
+            m_vert = re.search(r"\b([D0OHI1][-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", ml, re.IGNORECASE)
+            if m_vert:
+                val = m_vert.group(1).upper().replace("_", "-").replace("/", "-")
+                if val.startswith(("0", "O")):
+                    return "D " + val[1:].strip()
+                return re.sub(r"^([DHI])[-_ ]?", r"\1 ", val)
+    return ""
+
+
+def _resolve_storycode_from_printed(printed_code: str, lines: List[str], db: InducksDb) -> str:
+    """Resolve Inducks storycode from a printed code using top-of-page hero hints."""
+    if not printed_code or re.match(r"^[d0o]\s*\d{4}$", printed_code, re.I):
+        return ""
+    heroes = set()
+    for line in lines[:4]:
+        if len(line.split()) <= 2 and line.isupper():
+            found = db.resolve_character(line)
+            if found:
+                heroes.add(found[0])
+    return db.find_story_by_printed_code(printed_code, heroes) or ""
+
+
+def _clean_author_field(raw_text: str, db: Optional[InducksDb]) -> str:
+    """Clean an OCR author field (attached role labels, provenance, studios, noise)."""
+    if not raw_text:
+        return ""
+    m = _AUTHOR_STOP_RE.search(raw_text)
+    if m:
+        raw_text = raw_text[:m.start()]
+    m_prov = _AUTHOR_PROV_RE.search(raw_text)
+    if m_prov:
+        raw_text = raw_text[:m_prov.start()]
+    pub_prov_re = _get_pub_prov_regex(db)
+    if pub_prov_re:
+        m_pub = pub_prov_re.search(raw_text)
+        if m_pub:
+            raw_text = raw_text[:m_pub.start()]
+    raw_text = _AUTHOR_STUDIO_RE.sub("", raw_text)
+    raw_text = _AUTHOR_UNCLOSED_PAREN_RE.sub("", raw_text)
+    raw_text = _AUTHOR_CONTACTS_RE.sub("", raw_text)
+    raw_text = _AUTHOR_PREFIX_RE.sub("", raw_text.strip())
+    return raw_text.strip(" -–:,.")
+
+
+def _assign_role_creators(result: Dict[str, any], role: str, names: List[str], db: InducksDb) -> None:
+    """Resolve Inducks codes/names for an author list and populate fixed column or tag."""
+    codes: List[str] = []
+    fulls: List[str] = []
+    for name in names:
+        res = db.resolve_person(name)
+        if res and len(res[0]) <= 4 and res[0] != res[1] and not res[0].isdigit():
+            codes.append(res[0])
+        else:
+            fulls.append(res[1] if res else name)
+    if codes and not fulls:
+        result[role] = ",".join(codes)
+        result["tags"].pop(role, None)
+    elif codes or fulls:
+        result[role] = "->"
+        result["tags"][role] = ",".join(codes + fulls)
+
+
+def _extract_authors_into_result(full_text: str, result: Dict[str, any], db: InducksDb) -> None:
+    """Extract plot/writer, artist, and colorist from OCR text."""
+    m_writ = re.search(
+        r"\b(?:soggetto\s+e\s+sceneggiatura|testi(?:\s+e\s+disegni)?|sceneggiatura|sc[ée]nario(?:\s+(?:et|&)\s+dessins?)?|scenario|texte(?:\s+(?:et|&)\s+dessins?)?|text|story)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
+        full_text,
+        re.IGNORECASE,
+    )
+    if m_writ:
+        w_raw = _clean_author_field(m_writ.group(1), db)
+        w_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", w_raw) if x.strip()]
+        _assign_role_creators(result, "writ", w_names, db)
+        if re.search(r"\bsoggetto\b", m_writ.group(0), re.IGNORECASE):
+            _assign_role_creators(result, "plot", w_names, db)
+        if re.search(r"(?:dessins?|disegni)\b", m_writ.group(0), re.IGNORECASE):
+            _assign_role_creators(result, "art", w_names, db)
+
+    m_art = re.search(
+        r"\b(?:disegni(?:\s+e\s+(?:supervisione\s+colori|chine?|inchiostr\w*|matite))?|chine|dessins?(?:\s+et\s+encrage)?|art|pencils|zeichnungen)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
+        full_text,
+        re.IGNORECASE,
+    )
+    if m_art:
+        a_raw = _clean_author_field(m_art.group(1), db)
+        if a_raw and not _SCAN_NOISE_RE.search(a_raw):
+            a_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", a_raw) if x.strip()]
+            _assign_role_creators(result, "art", a_names, db)
+
+    m_col = re.search(
+        r"(?<!supervisione\s)\b(?:color[ei]|colours?|colors?)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
+        full_text,
+        re.IGNORECASE,
+    )
+    if m_col:
+        c_name = _clean_author_field(m_col.group(1), db)
+        if c_name and not _SCAN_NOISE_RE.search(c_name):
+            c_res = db.resolve_person(c_name)
+            result["tags"]["col"] = c_res[1] if c_res else c_name
+
+
+def _extract_printed_title(lines: List[str]) -> str:
+    """Extract printed title at top of page using layout conventions."""
+    # A) Line preceding a translator credit
+    for idx, line in enumerate(lines[:12]):
+        if re.search(r"(?:ngu[oò]i\s*d[ií]ch|nguidich|traduction|trad|penerjemah|vertaling)", line, re.I):
+            for prev_idx in range(idx - 1, -1, -1):
+                prev_line = lines[prev_idx].strip()
+                if prev_line and not re.search(r"^\d+\.", prev_line) and len(prev_line) >= 3:
+                    cand = prev_line.strip(" '\"-:,.")
+                    if 3 <= len(cand) <= 45 and not any(ch in cand for ch in ("!", "?", ";")):
+                        return cand
+
+    # B) 'HERO in TITLE' or 'Part Two of TITLE' pattern
+    for idx, line in enumerate(lines[:8]):
+        m_in = re.match(r"^.+?\s+(?:in|dans|dalam|nel|in\s+der)\s+(.+)$", line.strip(), re.I)
+        if not m_in:
+            continue
+        t_cand = m_in.group(1).strip(" '\"-:,")
+        m_part = re.match(r"^(?:part|partie|teil|parte)\s+(?:one|two|three|four|five|un|deux|trois|\d+)\s+of\s*(.*)$", t_cand, re.I)
+        if m_part:
+            rest = m_part.group(1).strip(" '\"-:,")
+            if rest and len(rest) >= 3:
+                return rest.title()
+            if idx + 1 < len(lines):
+                nxt_lines = [lines[j].strip() for j in range(idx + 1, min(idx + 4, len(lines)))]
+                nxt_cand = " ".join(l for l in nxt_lines if not re.search(r"^\d+\.|FOR NEW READERS", l, re.I) and len(l) <= 30)
+                if nxt_cand and len(nxt_cand) >= 3:
+                    return nxt_cand.title()
+            break
+        if 3 <= len(t_cand) <= 40 and not any(ch in t_cand for ch in ("!", "?", ";")):
+            return t_cand.title()
+
+    # C) Multi-line title at top of page
+    title_parts = []
+    in_title = False
+    for line in lines[:15]:
+        line_clean = line.strip()
+        is_candidate = (
+            re.search(r"[a-zà-ÿ]{2,}", line_clean)
+            and 1 <= len(line_clean.split()) <= 8
+            and not re.search(r"\d", line_clean)
+            and not _CREDIT_NOISE_TITLE_RE.search(line_clean)
+        )
+        if is_candidate:
+            title_parts.append(line_clean)
+            in_title = True
+        elif in_title:
+            if len(line_clean.split()) <= 3 and not re.search(r"[a-zà-ÿ]", line_clean):
+                continue
+            break
+    printed_title = " ".join(title_parts).strip()
+    if (
+        len(printed_title) <= 42
+        and len(printed_title.split()) <= 6
+        and not any(len(w) > 20 for w in printed_title.split())
+        and not any(ch in printed_title for ch in ("!", "?", ":", ";", "\"", "."))
+        and printed_title
+    ):
+        return printed_title
+
+    for line in lines[:8]:
+        lc = line.strip()
+        if (
+            re.search(r"[a-zà-ÿ]{3}", lc)
+            and 2 <= len(lc.split()) <= 6
+            and len(lc) <= 40
+            and not re.search(r"\d", lc)
+            and not any(ch in lc for ch in ("!", "?", ":", ";", "\"", "."))
+            and not any(len(w) > 20 for w in lc.split())
+            and not _CREDIT_NOISE_TITLE_RE.search(lc)
+        ):
+            return lc
+
+    # D) Titre en majuscules / splash panel
+    code_idx = 10
+    for idx, l in enumerate(lines[:12]):
+        if re.search(r"\b[DH][-_ ]?\d{4,5}\b", l) or re.search(r"\b[A-Z]{1,4}[-_ ]?\d{3,5}\b", l):
+            code_idx = idx
+            break
+    uc_cands = []
+    for l in lines[:code_idx]:
+        lc = l.strip()
+        if any(ch in lc for ch in ("!", "?", ":", ";", "\"", ".")) or re.search(r"\d", lc):
+            continue
+        if re.search(r"\b(?:disney|walt|presents?|part\s+two|starts?|today)\b", lc, re.I):
+            continue
+        if re.match(r"^[A-Za-z\s\'\-]{3,35}$", lc):
+            uc_cands.append(lc)
+    if uc_cands:
+        cand = " ".join(uc_cands).strip()
+        if len(cand) <= 35 and len(cand.split()) <= 5 and not any(len(w) > 18 for w in cand.split()):
+            return cand.title()
+
+    return ""
+
+
 def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                         lines: Optional[List[str]] = None) -> Dict[str, any]:
     """
@@ -184,246 +397,18 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
     if sc:
         result["story_code"] = sc
 
-    # G) Vertical printed codes in margins (e.g. Egmont codes along spine gutter)
-    # Vérifié prioritairement sur les débuts potentiels d'histoires
-    if not result["printed_code"] and (page_num <= 5 or any(kw in full_text for kw in ["dich", "Ngui", "SCROOGE", "DONALD", "MICKEY", "MIM", "WALT", "DISNEY"])):
-        for box, rot in [
-            ((0, int(h * 0.15), int(w * 0.09), int(h * 0.60)), -90),
-            ((int(w * 0.91), int(h * 0.15), w, int(h * 0.60)), 90)
-        ]:
-            margin_crop = img.crop(box).rotate(rot, expand=True)
-            margin_lines = run_ocr_on_pil(margin_crop, max_dim=max(margin_crop.size))
-            for ml in margin_lines:
-                m_vert = re.search(r"\b([D0OHI1][-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", ml, re.IGNORECASE)
-                if m_vert:
-                    val = m_vert.group(1).upper().replace("_", "-").replace("/", "-")
-                    if val.startswith("0") or val.startswith("O"):
-                        val = "D " + val[1:].strip()
-                    else:
-                        val = re.sub(r"^([DHI])[-_ ]?", r"\1 ", val)
-                    result["printed_code"] = val
-                    break
-            if result["printed_code"]:
-                break
+    if not result["printed_code"]:
+        result["printed_code"] = _extract_margin_printed_code(img, full_text, page_num)
+    if result["printed_code"] and not result["story_code"]:
+        resolved = _resolve_storycode_from_printed(result["printed_code"], lines, db)
+        if resolved:
+            result["story_code"] = resolved
 
-    # Resolve storycode from printed code via Inducks
-    if result["printed_code"]:
-        # Si le code imprimé est incomplet/tronqué (ex: 'D 9341' au lieu de 'D 93414'),
-        # ne pas figer une mauvaise version courte à l'aveugle : laisser generator.py le départager avec le nombre de pages réel
-        is_truncated = bool(re.match(r"^[d0o]\s*\d{4}$", result["printed_code"], re.I))
-        if not is_truncated:
-            # Héros annoncés en tête de page (« MICKEY », « DAISY ») : départagent un code mal lu.
-            heroes = set()
-            for line in lines[:4]:
-                if len(line.split()) <= 2 and line.isupper():
-                    found = db.resolve_character(line)
-                    if found:
-                        heroes.add(found[0])
-            sc = db.find_story_by_printed_code(result["printed_code"], heroes)
-            if sc:
-                # Code reconnu : pas de [printedcode:] (xe22, réservé aux codes qui aident à identifier).
-                result["story_code"] = sc
+    # 3. Extract authors (Italian, French, English, German)
+    _extract_authors_into_result(full_text, result, db)
 
-    # 3. Extract authors across languages (Italian, French, English, German)
-    def clean_author_field(raw_text: str) -> str:
-        if not raw_text:
-            return ""
-        # Cut at next role keyword (even if glued after '-' like 'Pelosi-DessinMattia')
-        m = _AUTHOR_STOP_RE.search(raw_text)
-        if m:
-            raw_text = raw_text[:m.start()]
-        # Cut at magazine provenance / country origin suffixes (ex: '- Italie: Topolino...')
-        m_prov = _AUTHOR_PROV_RE.search(raw_text)
-        if m_prov:
-            raw_text = raw_text[:m_prov.start()]
-        pub_prov_re = _get_pub_prov_regex(db)
-        if pub_prov_re:
-            m_pub = pub_prov_re.search(raw_text)
-            if m_pub:
-                raw_text = raw_text[:m_pub.start()]
-        # Éliminer les studios et mentions parasites
-        raw_text = _AUTHOR_STUDIO_RE.sub("", raw_text)
-        raw_text = _AUTHOR_UNCLOSED_PAREN_RE.sub("", raw_text)
-        raw_text = _AUTHOR_CONTACTS_RE.sub("", raw_text)
-        raw_text = _AUTHOR_PREFIX_RE.sub("", raw_text.strip())
-        return raw_text.strip(" -–:,.")
-
-    # Writer / Plotter
-    m_writ = re.search(
-        # Mots entiers suivis de « di / de / by / : » : sans cela « story » ou « art » au milieu
-        # d'un mot (« départ », « portraits ») prenait le reste de la bulle pour un auteur.
-        r"\b(?:soggetto\s+e\s+sceneggiatura|testi(?:\s+e\s+disegni)?|sceneggiatura|sc[ée]nario(?:\s+(?:et|&)\s+dessins?)?|scenario|texte(?:\s+(?:et|&)\s+dessins?)?|text|story)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
-        full_text,
-        re.IGNORECASE
-    )
-    if m_writ:
-        w_raw = clean_author_field(m_writ.group(1))
-        w_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", w_raw) if x.strip()]
-        w_codes: List[str] = []
-        w_fulls: List[str] = []
-        for wn in w_names:
-            p_res = db.resolve_person(wn)
-            if p_res and len(p_res[0]) <= 4 and p_res[0] != p_res[1] and not p_res[0].isdigit():
-                w_codes.append(p_res[0])
-            else:
-                w_fulls.append(p_res[1] if p_res else wn)
-        if w_codes and not w_fulls:
-            result["writ"] = ",".join(w_codes)
-            result["tags"].pop("writ", None)
-        elif w_codes or w_fulls:
-            result["writ"] = "->"
-            result["tags"]["writ"] = ",".join(w_codes + w_fulls)
-        if re.search(r"\bsoggetto\b", m_writ.group(0), re.IGNORECASE):
-            if w_codes and not w_fulls:
-                result["plot"] = ",".join(w_codes)
-                result["tags"].pop("plot", None)
-            elif w_codes or w_fulls:
-                result["plot"] = "->"
-                result["tags"]["plot"] = ",".join(w_codes + w_fulls)
-        if re.search(r"(?:dessins?|disegni)\b", m_writ.group(0), re.IGNORECASE):
-            if w_codes and not w_fulls:
-                result["art"] = ",".join(w_codes)
-                result["tags"].pop("art", None)
-            elif w_codes or w_fulls:
-                result["art"] = "->"
-                result["tags"]["art"] = ",".join(w_codes + w_fulls)
-
-    # Artist / Ink
-    m_art = re.search(
-        r"\b(?:disegni(?:\s+e\s+(?:supervisione\s+colori|chine?|inchiostr\w*|matite))?|chine|dessins?(?:\s+et\s+encrage)?|art|pencils|zeichnungen)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
-        full_text,
-        re.IGNORECASE
-    )
-    if m_art:
-        a_raw = clean_author_field(m_art.group(1))
-        # Ignore online fan-scanlator signatures (e.g. "Ito via ThatGuyWill", "scanlations", etc.)
-        if a_raw and not _SCAN_NOISE_RE.search(a_raw):
-            a_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", a_raw) if x.strip()]
-            a_codes: List[str] = []
-            a_fulls: List[str] = []
-            for an in a_names:
-                a_res = db.resolve_person(an)
-                if a_res and len(a_res[0]) <= 4 and a_res[0] != a_res[1] and not a_res[0].isdigit():
-                    a_codes.append(a_res[0])
-                else:
-                    a_fulls.append(a_res[1] if a_res else an)
-            if a_codes and not a_fulls:
-                result["art"] = ",".join(a_codes)
-                result["tags"].pop("art", None)
-            elif a_codes or a_fulls:
-                result["art"] = "->"
-                result["tags"]["art"] = ",".join(a_codes + a_fulls)
-
-    # Colorist
-    m_col = re.search(
-        r"(?<!supervisione\s)\b(?:color[ei]|colours?|colors?)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
-        full_text,
-        re.IGNORECASE
-    )
-    if m_col:
-        c_name = clean_author_field(m_col.group(1))
-        if c_name and not _SCAN_NOISE_RE.search(c_name):
-            c_res = db.resolve_person(c_name)
-            result["tags"]["col"] = c_res[1] if c_res else c_name
-
-    # 4. Titre imprimé :
-    printed_title = ""
-
-    # A) Si traducteur sur la page (ex: Nguoi dich DONG QUYNH, Nguidich VIETDUNG) : la ligne précédente est le titre
-    for idx, line in enumerate(lines[:12]):
-        if re.search(r"(?:ngu[oò]i\s*d[ií]ch|nguidich|traduction|trad|penerjemah|vertaling)", line, re.I):
-            for prev_idx in range(idx - 1, -1, -1):
-                prev_line = lines[prev_idx].strip()
-                if prev_line and not re.search(r"^\d+\.", prev_line) and len(prev_line) >= 3:
-                    cand = prev_line.strip(" '\"-:,.")
-                    if 3 <= len(cand) <= 45 and not any(ch in cand for ch in ["!", "?", ";"]):
-                        printed_title = cand
-                        break
-            if printed_title:
-                break
-
-    # B) Motif « HÉROS in TITRE » ou « Part Two of TITRE »
-    if not printed_title:
-        for idx, line in enumerate(lines[:8]):
-            m_in = re.match(r"^.+?\s+(?:in|dans|dalam|nel|in\s+der)\s+(.+)$", line.strip(), re.I)
-            if m_in:
-                t_cand = m_in.group(1).strip(" '\"-:,")
-                m_part = re.match(r"^(?:part|partie|teil|parte)\s+(?:one|two|three|four|five|un|deux|trois|\d+)\s+of\s*(.*)$", t_cand, re.I)
-                if m_part:
-                    rest = m_part.group(1).strip(" '\"-:,")
-                    if rest and len(rest) >= 3:
-                        printed_title = rest.title()
-                    elif idx + 1 < len(lines):
-                        nxt_lines = [lines[j].strip() for j in range(idx + 1, min(idx + 4, len(lines)))]
-                        nxt_cand = " ".join(l for l in nxt_lines if not re.search(r"^\d+\.|FOR NEW READERS", l, re.I) and len(l) <= 30)
-                        if nxt_cand and len(nxt_cand) >= 3:
-                            printed_title = nxt_cand.title()
-                    break
-                elif 3 <= len(t_cand) <= 40 and not any(ch in t_cand for ch in ["!", "?", ";"]):
-                    printed_title = t_cand.title()
-                    break
-
-    if not printed_title:
-        title_parts = []
-        in_title = False
-        for line in lines[:15]:
-            line_clean = line.strip()
-            is_candidate = (
-                re.search(r"[a-zà-ÿ]{2,}", line_clean)
-                and 1 <= len(line_clean.split()) <= 8
-                and not re.search(r"\d", line_clean)
-                and not _CREDIT_NOISE_TITLE_RE.search(line_clean)
-            )
-            if is_candidate:
-                title_parts.append(line_clean)
-                in_title = True
-            elif in_title:
-                # Si petite bulle ou bruit en majuscules entre deux lignes de titre (ex: SALAHVYA DESI!),
-                # on continue sur la ligne d'après si elle reprend le titre
-                if len(line_clean.split()) <= 3 and not re.search(r"[a-zà-ÿ]", line_clean):
-                    continue
-                break
-        printed_title = " ".join(title_parts).strip()
-    # Titre BD réel : max ~42 caractères, max ~6 mots, pas de mots géants issus de bulles collées
-    if (len(printed_title) > 42 or len(printed_title.split()) > 6
-        or any(len(w) > 20 for w in printed_title.split())
-        or any(ch in printed_title for ch in ["!", "?", ":", ";", "\"", "."])):
-        printed_title = ""
-
-    if not printed_title:
-        for line in lines[:8]:
-            lc = line.strip()
-            if (re.search(r"[a-zà-ÿ]{3}", lc) and 2 <= len(lc.split()) <= 6
-                and len(lc) <= 40 and not re.search(r"\d", lc)
-                and not any(ch in lc for ch in ["!", "?", ":", ";", "\"", "."])
-                and not any(len(w) > 20 for w in lc.split())
-                and not _CREDIT_NOISE_TITLE_RE.search(lc)):
-                printed_title = lc
-                break
-
-    # 4b. Titre en majuscules / splash panel (ex: BERBURU MONYETPERIANG / ROBIN HOOD and the BARON of BOTTOMLY)
-    if not printed_title:
-        # Chercher avant le code imprimé ou parmi les 10 premières lignes
-        code_idx = 10
-        for idx, l in enumerate(lines[:12]):
-            if re.search(r"\b[DH][-_ ]?\d{4,5}\b", l) or re.search(r"\b[A-Z]{1,4}[-_ ]?\d{3,5}\b", l):
-                code_idx = idx
-                break
-        uc_cands = []
-        for l in lines[:code_idx]:
-            lc = l.strip()
-            # Exclure bruits avec ponctuation (?, !, :, ;) et lignes trop courtes ou contenant des chiffres
-            if any(ch in lc for ch in ["!", "?", ":", ";", "\"", "."]) or re.search(r"\d", lc):
-                continue
-            if re.search(r"\b(?:disney|walt|presents?|part\s+two|starts?|today)\b", lc, re.I):
-                continue
-            if re.match(r"^[A-Za-z\s\'\-]{3,35}$", lc):
-                uc_cands.append(lc)
-        if uc_cands:
-            cand = " ".join(uc_cands).strip()
-            # Titre BD réel : concis, pas des bulles de dialogue ou phrases empilées
-            if len(cand) <= 35 and len(cand.split()) <= 5 and not any(len(w) > 18 for w in cand.split()):
-                printed_title = cand.title()
+    # 4. Printed title & Inducks reconciliation
+    printed_title = _extract_printed_title(lines)
 
     # If story_code is resolved, fetch official title from Inducks
     if result["story_code"]:
@@ -434,16 +419,21 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
         cur.execute("SELECT title FROM stories WHERE storycode = ?", (result["story_code"],))
         t_row = cur.fetchone()
         if t_row and t_row[0]:
-            # Titre de l'entrée : celui imprimé, dans la langue du numéro (xe10). Jamais le titre
-            # d'origine d'Inducks (italien pour I TL 3626-4) ; les apparitions (xapp) viennent de
-            # la fiche de l'histoire, inutile de les recopier dans l'index du numéro.
-            # Le titre Inducks ne vaut que s'il est imprimé sur la page (même texte, accents et
-            # casse mis à part : logo « AIDE MICKEY A RESOUDRE L'ENIGME ») ; sinon il est d'une
-            # autre langue ou d'une autre édition.
-            page_text = packed(" ".join(lines))
-            # (10 lettres au moins : « Énigme » se lit dans n'importe quelle page d'énigme.)
-            if not printed_title and len(packed(t_row[0])) >= 10 and packed(t_row[0]) in page_text:
-                printed_title = t_row[0]
+            # Entry title: printed title in the issue's language (xe10).
+            packed_title = packed(t_row[0])
+            if not printed_title and len(packed_title) >= 10:
+                page_text = packed(" ".join(lines))
+                if packed_title in page_text:
+                    printed_title = t_row[0]
+                else:
+                    for i in range(len(lines)):
+                        for j in range(i + 1, min(i + 4, len(lines) + 1)):
+                            chunk = packed(" ".join(lines[i:j]))
+                            if len(chunk) >= 8 and fuzzy_ratio(packed_title, chunk) >= 0.80:
+                                printed_title = t_row[0]
+                                break
+                        if printed_title:
+                            break
             result["title"] = printed_title
             result["hero"] = det["hero"]
             trans_name = extract_translator(lines, db=db)
@@ -451,12 +441,9 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                 result["tags"]["trans"] = trans_name
             return result
 
-    # Pas de code d'histoire deviné d'après quelques mots de la page : « SELECT … WHERE title
-    # LIKE '%deux mots%' LIMIT 1 » prenait la première histoire venue (FC JM 2022A pour un gag
-    # de Ducobu). Sans code imprimé reconnu, l'entrée garde un code provisoire à vérifier.
-
-    # Pas de titre recomposé des premières lignes de la page : c'étaient des bulles (« L'ÉLÈVE
-    # DUCOBU QU'EST-CE QUE… »). Sans titre imprimé lisible, celui du sommaire est gardé.
+    # Never guess storycode from a few words via `SELECT ... WHERE title LIKE '%two words%'`:
+    # without a recognized printed code, leave storycode empty for manual review.
+    # Likewise, never synthesize a title from top-of-page speech bubbles; keep the TOC title.
     result["title"] = printed_title
 
     # 5. Extract translator if present on splash page
@@ -499,7 +486,7 @@ def extract_translator(lines: List[str], db: Optional[InducksDb] = None) -> Opti
             if 2 <= len(raw) <= 30:
                 return raw.title()
 
-        # European: 'Traduction', 'Trad.', 'Traducteur', 'Traduzione', 'Translation', 'Übersetzung'
+        # European: 'Traduction', 'Trad.', 'Traducteur', 'Traduzione', 'Translation', 'Uebersetzung'
         m_eu = re.search(
             r"\b(?:traduct[il]on|traduct(?:eur|rice)|trad\.?|traduzione|traducci[oó]n|tradu[cç][aã]o|translation|[uü]bersetzung|vertaling)\s*[:\-]\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'.\-\s]{1,45})",
             l_clean,
@@ -515,8 +502,8 @@ def extract_translator(lines: List[str], db: Optional[InducksDb] = None) -> Opti
     return None
 
 
-# Crédits imprimés en petit le long d'une case ou en marge, souvent à la verticale :
-# « © Disney - Scénario : J. Seppälä - Dessin : C. Campanario Pineda - Traduction : M. Pirus ».
+# Small credits printed along a panel or margin (often vertically), e.g.:
+# "© Disney - Scénario : J. Seppälä - Dessin : C. Campanario Pineda - Traduction : M. Pirus".
 CREDIT_ROLES = {
     "writ": r"sc[ée]nar[il]o|sceneggiatura|scenariusz|sc[eé]n[aá][rř]|testi|script|story|text|tekst|manus|forfatter|k[aä]sikirjoitus|yazan|сценарий",
     "plot": r"soggetto|plot|id[ée]e|fabuła",
@@ -536,15 +523,15 @@ _EXPLICIT_CREDIT_SEP = re.compile(
 
 
 def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
-    """Crédits d'une ligne « © Disney - Scénario … - Dessin … - Traduction … » : noms par rôle
-    (writ, plot, art, ink, col, trans), tels qu'imprimés."""
+    """Parse credits from a line ('© Disney - Scénario ... - Dessin ... - Traduction ...') into
+    a dict keyed by role (writ, plot, art, ink, col, trans) as printed."""
     found: Dict[str, List[str]] = {}
     for idx, line in enumerate(lines):
         if not _ROLE.search(line):
             continue
         marks = list(_ROLE.finditer(line))
-        # Éviter les faux positifs dans les bulles de dialogue (« bonne idée ! », « quel art ») :
-        # exiger un séparateur explicite (« : », « di/de/by »), ou >= 2 rôles sur la ligne, ou « © / disney ».
+        # Avoid speech-bubble false positives: require an explicit separator (':', 'di/de/by'),
+        # >= 2 roles on the line, or '© / disney'.
         has_context = (
             len(marks) >= 2
             or bool(_EXPLICIT_CREDIT_SEP.search(line))
@@ -579,8 +566,7 @@ def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
 
 
 def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
-    """Héros imprimé avec le titre (xe12) : nom de personnage en tête de page,
-    parmi les premières lignes courtes."""
+    """Hero printed with the title (xe12): character name in the first short lines at top of page."""
     from .character_detector import match_character
 
     langs = tuple(dict.fromkeys([lang, "en"]))
@@ -597,7 +583,7 @@ def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
             if not code:
                 _, code = match_character(target, langs=langs, db=db)
             if code:
-                # Si la ligne d'en-tête du magazine donne "MM", ignorer si un autre héros Inducks suit
+                # If magazine header line yields 'MM', ignore it if another Inducks hero follows
                 if code == "MM" and any(
                     (c2 := match_character(l, langs=langs, db=db)[1]) and c2 != "MM"
                     for l in lines[:8]
@@ -608,9 +594,7 @@ def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
 
 
 def known_title(lines: List[str], titles: List[str], head: int = 12) -> str:
-    """Titre en logo d'une rubrique récurrente (« AIDE MICKEYARESOUDRE / LENiGME ») : suite de
-    lignes du haut de la page qui forme exactement un titre déjà indexé dans la publication,
-    rendu avec sa graphie Inducks (« Aide Mickey à résoudre l'énigme »)."""
+    """Logo title of a recurring section matched against known publication titles in Inducks."""
     by_text = {}
     for t in titles:
         by_text.setdefault(packed(t), t)
@@ -627,10 +611,7 @@ BRAND_WORDS = ("disney", "walt", "waltdisney", "presente", "presents")
 
 
 def logo_title(lines: List[str], reference_text: str, head: int = 15) -> str:
-    """Titre en logo d'une page de début d'histoire, retrouvé sur un autre texte du numéro
-    (la couverture annonce souvent l'histoire principale) : la plus longue suite de lignes
-    courtes du haut de la page, marques mises à part (« DiSNEy », « WALT » lu « QALT »),
-    dont le texte figure tel quel dans `reference_text`. Vide sinon."""
+    """Logo title from a story start page matched against another text in the issue (e.g. TOC)."""
     import difflib
     ref = packed(reference_text)
     words = [l for l in lines[:head]

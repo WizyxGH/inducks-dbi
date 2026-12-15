@@ -41,18 +41,18 @@ def determine_story_layout(
     if inducks_pages > 0 and inducks_pages < item_pages and (inducks_pages == 1 or item_pages - inducks_pages <= 3):
         return layout, inducks_pages, " "
 
-    # Calcul visuel du brokpg (xe18) pour les entrées d'1 page partielle ou finissant sur une fraction
+    # Visual brokpg (xe18) calculation for partial 1-page entries or entries ending on a fraction
     if last_page_bytes and (shared_page or item_pages == 1):
         delta, vis_brokpg = estimate_brokpg_from_image(last_page_bytes)
         if vis_brokpg:
             entire = max(0, item_pages - 1) if delta == 0 else item_pages
-            # xe18 : strip isolé sur une page de jeux/texte -> 0q (ou fraction mesurée), disposition 4 par défaut
+            # xe18: isolated strip on a game/text page -> 0q (or measured fraction), default 4 tiers
             if entire == 0 and not layout:
                 layout = "4"
             return layout, entire, vis_brokpg
 
     if shared_page and item_pages <= 1:
-        # Bolderbast xe18 : entrée partielle partageant une page sans mesure plus fine -> 0q, 4 bandes
+        # Bolderbast xe18: partial entry sharing a page without finer measurement -> 0q, 4 tiers
         return (layout or "4"), 0, "q"
 
     return layout, item_pages, " "

@@ -2,28 +2,15 @@ import os
 import sqlite3
 import time
 
-from ..paths import inducks_data_dir
-
-def _default_cache_dir() -> str:
-    env_dir = os.environ.get("INDUCKS_CACHE_DIR", "").strip()
-    if env_dir:
-        os.makedirs(env_dir, exist_ok=True)
-        return env_dir
-    local_dir = os.path.dirname(__file__)
-    if os.access(local_dir, os.W_OK):
-        return local_dir
-    fallback_dir = os.path.join(os.path.expanduser("~"), ".archiving-helper", "inducks")
-    os.makedirs(fallback_dir, exist_ok=True)
-    return fallback_dir
-
+from ..paths import inducks_cache_dir, inducks_data_dir
 
 SOURCE_DIR = inducks_data_dir()
-CACHE_DIR = _default_cache_dir()
+CACHE_DIR = str(inducks_cache_dir())
 DB_PATH = os.path.join(CACHE_DIR, "inducks_cache.db")
 
 
 def download_and_extract_isv(target_dir: str):
-    """Télécharge le dump officiel Inducks (isv.tgz, ~75 Mo) et extrait les tables .isv."""
+    """Download the official Inducks dump (isv.tgz, ~75 MB) and extract .isv tables."""
     import urllib.request
     import tarfile
 
@@ -160,7 +147,7 @@ def build_cache(source_dir: str = None):
             batch = []
             for line in f:
                 parts = line.rstrip("\r\n").split("^")
-                # Toutes les histoires, titre vide compris (gags, illustrations sans titre).
+                # Include all stories, even untitled ones (gags, untitled illustrations).
                 if len(parts) >= 5 and parts[0]:
                     batch.append((parts[0], parts[4]))
                     if len(batch) >= 20000:
@@ -247,7 +234,7 @@ def build_cache(source_dir: str = None):
                     writ = parts[13]
                     art = parts[14]
                     ink = parts[15]
-                    # Fraction de page (xe18) : 1/4 -> q, 1/2 -> h, 1/3 -> d, sinon « n/d » ; '+' si non précisée.
+                    # Page fraction (xe18): 1/4 -> q, 1/2 -> h, 1/3 -> d, else 'n/d'; '+' if unspecified.
                     num, den = parts[3], parts[4]
                     brokpg = ({"1/4": "q", "1/2": "h", "1/3": "d"}.get(f"{num}/{den}", f"{num}/{den}")
                               if num and den and num != "0" else ("+" if parts[5] == "Y" else ""))
@@ -281,13 +268,12 @@ def build_cache(source_dir: str = None):
             cur.executemany("INSERT OR REPLACE INTO issues VALUES (?, ?, ?, ?, ?, ?, ?)", batch)
     cur.execute("CREATE INDEX idx_issues_pub ON issues(publicationcode, issuenumber)")
 
-    # Couverture reprise (LTB 610a = D 28817) : tables du paquet inducks-dbi (covers), sous leurs
-    # noms Inducks ; inducks_storyversion est une vue sur storyversions, pas une copie.
+    # Reprinted covers: Inducks tables under their canonical names; inducks_storyversion is a view.
     print("[8/8] Indexing entries and their scans (reprinted covers)...")
     cur.execute("CREATE VIEW inducks_storyversion AS SELECT storyversioncode, storycode, entirepages, rowsperpage FROM storyversions")
     for table, columns, keep in (
             ("inducks_entry", ("entrycode", "issuecode", "storyversioncode", "position"), None),
-            # Scans qu'Inducks sert sans compte (site « webusers »), d'une histoire connue.
+            # Scans served by Inducks without login ('webusers' site) for a known story.
             ("inducks_entryurl", ("entrycode", "sitecode", "pagenumber", "url", "storycode"),
              lambda row: row[1] == "webusers" and row[4] != "")):
         cur.execute(f"CREATE TABLE {table} ({', '.join(c + ' TEXT' for c in columns)})")

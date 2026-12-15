@@ -27,7 +27,7 @@ _SHORT_2LETTER_CODES = {"tl", "zp", "jm", "pm", "mm", "jp"}
 
 
 def _get_pub_ref_matcher(db=None, country: str = "") -> Optional[Tuple[re.Pattern, Dict[str, List[str]]]]:
-    """Construit et met en cache une regex globale depuis la table Inducks `publications`."""
+    """Build and cache a global regex from the Inducks `publications` table."""
     c_key = (country or "").lower()
     if c_key in _PUB_REF_CACHE:
         return _PUB_REF_CACHE[c_key]
@@ -182,7 +182,6 @@ def match_template_multiscale(
     rH, rW = ref_gray.shape
 
     best_val = -1.0
-    best_loc = (0, 0)
     best_scale = 1.0
     best_box = None
 
@@ -199,7 +198,6 @@ def match_template_multiscale(
 
         if max_val > best_val:
             best_val = max_val
-            best_loc = max_loc
             best_scale = scale
             best_box = (max_loc[0], max_loc[1], tW, tH)
 

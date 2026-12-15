@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Consolidation de plusieurs fichiers .dbi d'une même publication en un fichier unique (standard Inducks SVN).
+"""Consolidate multiple .dbi files for the same publication into a single file (Inducks SVN standard).
 
-Usage :
-    python consolidate_dbi.py <fichier1.dbi> <fichier2.dbi> ... [--outdir <dossier>] [--name <nom.dbi>]
-    python consolidate_dbi.py <dossier> [--outdir <dossier>]
+Usage:
+    python consolidate_dbi.py <file1.dbi> <file2.dbi> ... [--outdir <dir>] [--name <name.dbi>]
+    python consolidate_dbi.py <dir> [--outdir <dir>]
 """
 import argparse
 import re
@@ -16,7 +16,7 @@ from inducks_dbi import lines as L  # noqa: E402
 
 
 def extract_pub_and_issue(code: str) -> Tuple[str, int, str]:
-    """Extrait le code de publication et le numéro ordinal (ex: 'DNO 1' -> ('DNO', 1, '1'))."""
+    """Extract publication code and ordinal issue number (e.g. 'DNO 1' -> ('DNO', 1, '1'))."""
     clean = code.strip()
     match = re.match(r"^([A-Z0-9/_-]+)\s+([A-Za-z0-9/_-]+)", clean)
     if match:
@@ -32,7 +32,7 @@ def consolidate_dbis(
     output_dir: Optional[Path] = None,
     custom_name: Optional[str] = None
 ) -> Dict[str, Path]:
-    """Regroupe les blocs .dbi par publication, les ordonne numériquement et écrit les fichiers consolidés."""
+    """Group .dbi blocks by publication, sort numerically, and write consolidated files."""
     by_pub: Dict[str, List[L.Block]] = {}
 
     for path in dbi_paths:
@@ -55,7 +55,7 @@ def consolidate_dbis(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     for pub, blocks in by_pub.items():
-        # Dédoublonnage éventuel par code de numéro (on conserve le bloc le plus complet)
+        # Deduplicate by issue code (keep the most complete block)
         seen_codes: Dict[str, L.Block] = {}
         for b in blocks:
             if b.code not in seen_codes or len(b.lines) > len(seen_codes[b.code].lines):
@@ -80,7 +80,7 @@ def consolidate_dbis(
                             rest = hdr[m_h.start():]
                             lines[0] = f"{hcode} {rest}"
             combined_lines.extend(lines)
-            combined_lines.append("")  # Séparateur standard entre numéros Inducks
+            combined_lines.append("")  # Standard Inducks separator between issues
 
         safe_pub = re.sub(r"[^A-Za-z0-9_-]", "_", pub)
         out_filename = custom_name if (custom_name and len(by_pub) == 1) else f"{safe_pub}.dbi"

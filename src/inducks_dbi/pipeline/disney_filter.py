@@ -73,7 +73,7 @@ _MASTHEAD_BOILERPLATE_RE = re.compile(
 
 
 def strip_magazine_boilerplate(lines: Iterable[str]) -> str:
-    """Supprime les en-têtes/pieds de page récurrents du magazine pour éviter les faux positifs Disney."""
+    """Strip recurring magazine headers/footers to avoid Disney false positives."""
     cleaned = [
         _MASTHEAD_BOILERPLATE_RE.sub(" ", ln)
         for ln in list(lines)[:25]
@@ -105,13 +105,13 @@ def is_disney_content(
     combined = f"{title} {cleaned_body}".strip()
     sc = (story_code or "").strip()
 
-    # 1. Couverture (entrée a) : conservée sauf si manifestement hors Disney
+    # 1. Cover (entry a): kept unless clearly non-Disney
     if kind == "cover":
         if _NON_DISNEY_COMIC_RE.search(title or ""):
             return (False, "cover_non_disney_series")
         return (True, "cover_default")
 
-    # 2. Référence officielle Inducks ou code d'histoire Disney valide (non-Q, ou film QM)
+    # 2. Official Inducks reference or valid Disney story code (non-Q, or QM movie)
     if matched_by_ref:
         return (True, "matched_official_ref")
     if sc and (not sc.startswith("Q") or sc.startswith("QM")):
@@ -121,13 +121,13 @@ def is_disney_content(
     if tags.get("xref"):
         return (True, "explicit_disney_xref")
 
-    # 3. Exclusions fortes : BD franco-belges / presse jeunesse connues, ou publicité pure
+    # 3. Hard exclusions: known non-Disney Franco-Belgian comics / youth press, or pure ads
     if _NON_DISNEY_COMIC_RE.search(title or "") or _NON_DISNEY_COMIC_RE.search(top_txt):
         return (False, "known_non_disney_comic")
     if _AD_PROMO_RE.search(top_txt) and not _DISNEY_ARTICLE_KW.search(combined) and not (hero or xapp):
         return (False, "advertisement_or_promo")
 
-    # 4. Contenu éditorial (article, texte, jeu) : exige un signal Disney explicite (xe11 Q-code)
+    # 4. Editorial content (article, text, game): requires explicit Disney signal (xe11 Q-code)
     if kind in ("article", "game", "text"):
         if re.match(r"^\s*(?:du|le|au|n°|num[eé]ro|sortie|parution)?\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*$", title or "", re.I):
             return (False, "date_only_header")
@@ -139,15 +139,15 @@ def is_disney_content(
             return (True, "disney_character_in_editorial")
         return (False, "no_disney_signal_in_editorial")
 
-    # 5. Bandes dessinées, gags, illustrations sans code d'histoire reconnu
+    # 5. Comic strips, gags, illustrations without recognized story code
     has_disney_char = bool((hero and hero != "--") or xapp or _DISNEY_ARTICLE_KW.search(combined))
     if kind in ("story", "gag", "illustration"):
         if has_comic_credits or has_disney_char:
             return (True, "disney_credits_or_character")
-        # Dans un numéro qui imprime les crédits sur ses BD Disney, l'absence totale de code/crédit/personnage = hors Disney
+        # In issues that print credits on Disney comics, total lack of code/credits/character = non-Disney
         if is_credited_issue:
             return (False, "uncredited_comic_in_credited_issue")
-        # Même hors numéro crédité, une illustration sans aucun signal Disney est filtrée
+        # Even without issue credits, an illustration with zero Disney signal is filtered out
         if kind == "illustration":
             return (False, "unidentified_non_disney_illustration")
         return (True, "unverified_comic_kept")

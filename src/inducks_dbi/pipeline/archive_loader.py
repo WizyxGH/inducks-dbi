@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import List
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-# rarfile branché sur l'UnRAR de la config (sans quoi il cherche « unrar » dans le PATH et
-# échoue : « Cannot find working tool »), et une seule liste d'extensions d'image.
+# Point rarfile at the configured UnRAR binary (otherwise it looks for 'unrar' on PATH and fails)
+# and use a single shared list of image extensions.
 try:
     sys.path.insert(0, str(Path.cwd()))
     from src.core.archive_content import IMAGE_EXTENSIONS, _rarfile  # noqa: E402
@@ -101,7 +101,7 @@ class LazyArchive:
         raise RuntimeError("Archive source closed or unavailable.")
 
     def get_page_image(self, page_index: int):
-        """Retourne un objet PIL.Image pour la page demandée."""
+        """Return a PIL.Image for the requested page."""
         from PIL import Image
         b = self.get_page_bytes(page_index)
         return Image.open(io.BytesIO(b)) if b else None

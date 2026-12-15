@@ -48,8 +48,8 @@ def set_default_ocr_lang(lang: Optional[str]) -> None:
         _DEFAULT_OCR_LANG = str(lang).strip().lower()
 
 
-# Correspondance (code langue Inducks / script) -> modèle PaddleOCR dédié.
-# Tout autre code (nl, da, sv, no, fi, pl, cz, tr, id, vi...) utilise 'latin' par défaut.
+# Mapping (Inducks language/script code) -> dedicated PaddleOCR model.
+# Any other code (nl, da, sv, no, fi, pl, cz, tr, id, vi...) defaults to 'latin'.
 _PADDLE_LANG_MODELS = {
     "fr": "fr", "it": "it", "de": "german", "en": "en", "es": "es", "pt": "pt",
     "el": "el", "gr": "el",
@@ -105,12 +105,12 @@ def _resolve_paddle_lang(lang: Optional[str] = None) -> str:
 
 
 def is_non_latin_lang(lang: Optional[str]) -> bool:
-    """Indique si le code pays/langue utilise un modèle OCR non latin."""
+    """Return True if the country/language code uses a non-Latin OCR model."""
     return _resolve_paddle_lang(lang) in _NON_LATIN_OCR_TARGETS
 
 
 def detect_ocr_lang(text: str = "", pub_code: str = "") -> str:
-    """Déduit le code langue OCR depuis Inducks (pub_code -> languagecode) ou l'alphabet du texte."""
+    """Infer OCR language code from Inducks (pub_code -> languagecode) or text script."""
     if pub_code:
         pub_map, country_map = _inducks_lang_maps()
         country = pub_code.split("/")[0].lower()
@@ -132,8 +132,7 @@ def get_ocr(lang: Optional[str] = None, silent: bool = False):
 
         logging.getLogger("ppocr").setLevel(logging.WARNING)
         # Ultra-fast pipeline without unnecessary document rotation/unwarping
-        # Note: enable_mkldnn=False évite l'épuisement mémoire ("could not create a memory object")
-        # rencontré sur Windows lors du traitement de longues séries de pages (100+ pages).
+        # Note: enable_mkldnn=False prevents oneDNN memory exhaustion on Windows during long batch runs.
         common_kwargs = dict(
             use_doc_orientation_classify=False,
             use_doc_unwarping=False,
@@ -165,7 +164,7 @@ def run_ocr_on_pil(img: Image.Image, max_dim: int = 1200, silent: bool = False, 
     except Exception as err:
         err_low = str(err).lower()
         if "memory" in err_low or "mkldnn" in err_low or "allocate" in err_low:
-            # En cas de saturation mémoire ou défaut de descripteur oneDNN, réinitialiser l'instance
+            # Reinitialize OCR instance on memory exhaustion or oneDNN descriptor failure
             import gc
             _OCR_INSTANCES.clear()
             gc.collect()
@@ -179,7 +178,7 @@ def run_ocr_on_pil(img: Image.Image, max_dim: int = 1200, silent: bool = False, 
 
 
 def extract_page_text(archive, page_idx: int) -> List[str]:
-    """Extrait le texte complet d'une page donnée d'une archive via PaddleOCR."""
+    """Extract full text of a given archive page via PaddleOCR."""
     try:
         raw = archive.get_page_bytes(page_idx)
         img = Image.open(io.BytesIO(raw))
@@ -215,27 +214,26 @@ def extract_margin_text(archive, page_idx: int) -> List[str]:
         raw = archive.get_page_bytes(page_idx)
         img = Image.open(io.BytesIO(raw))
         w, h = img.size
-        # 1. Marge inférieure (88% à 100% de la hauteur)
+        # 1. Bottom margin (88%..100% height)
         bottom_crop = img.crop((0, int(h * 0.88), w, h))
         lines = run_ocr_on_pil(bottom_crop)
         if lines:
             return lines
 
-        # 2. Marge supérieure (0% à 8% de la hauteur) si aucun folio en bas
+        # 2. Top margin (0%..8% height) if no folio found at bottom
         top_crop = img.crop((0, 0, w, max(40, int(h * 0.08))))
         return run_ocr_on_pil(top_crop)
     except Exception:
         return []
 
 
-# Texte lu de chaque page, gardé par archive (empreinte du contenu) : une nouvelle génération
-# du même numéro ne relit rien. Dossier ignoré par git.
+# Cached OCR text per archive content fingerprint (git-ignored).
 from ..paths import inducks_cache_dir
 OCR_CACHE_DIR = inducks_cache_dir() / ".ocr_cache"
 
 
 def _page_worker(args):
-    """Processus de lecture : ouvre l'archive et lit ses pages avec résolution optimisée (1400px)."""
+    """Worker function: opens the archive and OCRs pages at 1400px resolution."""
     os.environ["FLAGS_use_mkldnn"] = "0"
     os.environ["PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT"] = "0"
     os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
@@ -246,8 +244,7 @@ def _page_worker(args):
     for p in pages:
         raw_b = archive.get_page_bytes(p - 1)
         img = Image.open(io.BytesIO(raw_b))
-        # Résolution optimisée 1400px : lecture 3x à 4x plus rapide que pleine résolution
-        # avec reconnaissance parfaite des codes d'histoire, bulles et sommaires.
+        # 1400px max dimension: 3-4x faster than full resolution
         out[p] = run_ocr_on_pil(img, max_dim=1400, lang=lang, silent=True)
         img.close()
     archive.close()
@@ -255,9 +252,8 @@ def _page_worker(args):
 
 
 def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[str] = None) -> dict:
-    """Texte de chaque page, lu en parallèle par processus workers
-    (défaut 2 pour limiter l'empreinte RAM Windows ; recyclés régulièrement) et mis en cache par archive.
-    `on_page(fait, total)` suit l'avancement. Sauvegarde incrémentale et repli séquentiel anti-crash."""
+    """OCR all pages in parallel using worker processes.
+    `on_page(done, total)` tracks progress; supports incremental cache saves and sequential fallback."""
     lang = lang or _DEFAULT_OCR_LANG
     import hashlib
     import json
@@ -292,7 +288,7 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
         on_page(done, len(pages))
 
     if todo and workers > 1:
-        # Lots de 4 pages avec recyclage des workers (max_tasks_per_child=5) pour éviter les fuites RAM C++
+        # Batches of 4 pages with worker recycling (max_tasks_per_child=5) to avoid C++ RAM leaks
         chunks = [todo[i:i + 4] for i in range(0, len(todo), 4)]
         pool_kwargs = {"max_workers": workers}
         if sys.version_info >= (3, 11):
@@ -309,7 +305,7 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
         except (BrokenProcessPool, MemoryError, OSError) as err:
             print(f"\n  [!] Worker OCR interrompu ({type(err).__name__}), reprise séquentielle sécurisée...", file=sys.stderr, flush=True)
 
-    # Repli séquentiel pour toutes les pages restantes (ou si workers == 1)
+    # Sequential fallback for remaining pages (or when workers == 1)
     remaining = [p for p in pages if p not in cached]
     if remaining:
         import gc

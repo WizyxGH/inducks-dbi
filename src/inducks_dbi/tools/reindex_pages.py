@@ -1,24 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Conversion d'un index Inducks (.dbi) d'une numérotation par entrée (lettres a, b, c...)
-vers une numérotation par page (p001, p002..., ou p01, p02... si <= 99 pages).
+"""Convert an Inducks index (.dbi) from entry-based numbering (a, b, c...)
+to page-based numbering (p001, p002..., or p01, p02... if <= 99 pages).
 
-Conforme aux spécifications Bolderbast (xh7111_DBIReader) et Dizni.
-Réutilise les utilitaires de inducks_dbi et les bases d'InducksScansManager sans duplication.
+Compliant with Bolderbast (xh7111_DBIReader) and Dizni specifications.
 
-Usage :
-    python reindex_pages.py <mon_index.dbi> [options]
+Usage:
+    python reindex_pages.py <my_index.dbi> [options]
     python reindex_pages.py it/TL 3701 [options]
 
-Options :
-    --start-page, -s INT     Page de début de la première histoire après couverture (défaut : auto / 3)
-    --total-pages, -t INT    Nombre total de pages physique (si absent du header [pages:N])
-    --offset INT             Décalage global à ajouter aux pages calculées (+/- N)
-    --archive, -a PATH       Chemin vers l'archive (.cbz, .cbr, .pdf) pour caler les pages réelles
-    --in-place, -i           Modifie directement le fichier source (avec sauvegarde .bak)
-    --out, -o PATH           Fichier de sortie (défaut : <source>_paged.dbi)
-    --check, -c              Lance la vérification Dizni sur l'index converti
-    --dry-run                Affiche le tableau des changements sans écrire de fichier
+Options:
+    --start-page, -s INT     Start page of first story after cover (default: auto / 3)
+    --total-pages, -t INT    Total physical pages (if absent from [pages:N] header)
+    --offset INT             Global offset added to computed pages (+/- N)
+    --archive, -a PATH       Archive path (.cbz, .cbr, .pdf) to align real pages
+    --in-place, -i           Edit source file directly (with .bak backup)
+    --out, -o PATH           Output file (default: <source>_paged.dbi)
+    --check, -c              Run Dizni check on the converted index
+    --dry-run                Print change table without writing any file
 """
 import argparse
 import os
@@ -30,11 +29,9 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
-# Réutilisation de inducks_dbi (DisneyComicsHub / apps / inducks-dbi)
 from inducks_dbi import lines as L
 from inducks_dbi.lines import page_suffix
 
-# Réutilisation des chemins et configuration
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 try:
     sys.path.insert(0, str(Path.cwd()))
@@ -50,19 +47,6 @@ except ImportError:
     color_enabled = lambda: False
 
 
-def heal_mojibake(text: str) -> str:
-    """Détecte et répare automatiquement le double-encodage UTF-8 (mojibake)
-    comme 'Ã¨' -> 'è', 'cittÃ ' -> 'città', 'â‚¬' -> '€', 'DÃ³-RÃ©-Mi' -> 'Dó-Ré-Mi'."""
-    if not text:
-        return ""
-    if "Ã" in text or "â‚¬" in text or "Â" in text:
-        try:
-            return text.encode("latin-1").decode("utf-8")
-        except Exception:
-            pass
-    return text
-
-
 def say(text: str, kind: Optional[str] = None) -> None:
     if "[" in text and "]" in text:
         print(paint_line(text, kind=kind), flush=True)
@@ -74,41 +58,33 @@ def say(text: str, kind: Optional[str] = None) -> None:
 
 
 def find_inducks_sqlite() -> Optional[Path]:
-    """Localise la base inducks.sqlite (DisneyComicsHub / data / inducks-db ou config)."""
-    cfg_path = config("INDUCKS_SQLITE_PATH")
-    if cfg_path and Path(cfg_path).exists():
-        return Path(cfg_path)
-
-    candidates = [
-        Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
-        Path(__file__).resolve().parents[5] / "Sites" / "DisneyComicsHub" / "data" / "inducks-db" / "inducks.sqlite",
-        Path(__file__).resolve().parent / "inducks_cache.db",
-    ]
-    for c in candidates:
-        if c.exists():
-            return c
-    return None
+    """Locate inducks.sqlite (via InducksDb) or the local cache."""
+    from ..db.inducks_db import DB_PATH, InducksDb
+    db = InducksDb()
+    conn = db.get_official_conn()
+    if conn is not None:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        db.close()
+        if row and row[2]:
+            return Path(row[2])
+    db.close()
+    cache_p = Path(DB_PATH)
+    return cache_p if cache_p.exists() else None
 
 
 def first_page_of(entrycode: str) -> Optional[int]:
-    """Extrait le numéro de première page d'un code d'entrée paginé (ex: 'TL 3701p003' -> 3)."""
+    """Extract first page number from a paged entry code (e.g. 'TL 3701p003' -> 3)."""
     m = re.search(r"p(\d+)[a-z]?$", entrycode or "", re.IGNORECASE)
     return int(m.group(1)) if m else None
 
 
 def is_paged(entrycode: str) -> bool:
-    """Détecte si un code d'entrée ou un suffixe utilise la numérotation par page (pNNN)."""
+    """Return True if an entry code or suffix uses page numbering (pNNN)."""
     return bool(re.search(r"p\d+", entrycode or "", re.IGNORECASE))
 
 
 def split_entry_code(entrycode: str, issue_code: str) -> Tuple[str, str]:
-    """Extrait le préfixe de base du numéro et le suffixe d'une entrée en préservant
-    exactement les espaces originaux du préfixe.
-    Exemples :
-    - 'DNO   1a', 'DNO 1' -> ('DNO   1', 'a')
-    - 'DNO   1p001a', 'DNO 1' -> ('DNO   1', 'p001a')
-    - 'TL 3701p003', 'TL 3701' -> ('TL 3701', 'p003')
-    """
+    """Split an entry code into issue prefix and suffix while preserving exact prefix spacing."""
     clean_code = (entrycode or "").strip()
     norm_issue = (issue_code or "").strip()
     issue_parts = norm_issue.split()
@@ -120,7 +96,7 @@ def split_entry_code(entrycode: str, issue_code: str) -> Tuple[str, str]:
         if m:
             return m.group(1), m.group(2)
 
-    # Repli : séparer les lettres ou pNNN de queue
+    # Fallback: split trailing letters or pNNN suffix
     m2 = re.match(r"^(.*?)(p\d+[a-z]?|[a-z]+)$", clean_code, re.IGNORECASE)
     if m2:
         return m2.group(1).rstrip(), m2.group(2)
@@ -129,14 +105,12 @@ def split_entry_code(entrycode: str, issue_code: str) -> Tuple[str, str]:
 
 
 def normalize_title(title: str) -> str:
-    """Normalise un titre pour comparaison souple."""
+    """Normalize a title for loose comparison."""
     return re.sub(r"[^\w\d]+", "", title or "").lower()
 
 
 def load_positions_from_db(issue_code: str) -> Dict[str, str]:
-    """Charge les positions connues sur Inducks pour ce numéro depuis inducks.sqlite.
-    Renvoie une map {storyversioncode: position, norm(title): position}.
-    """
+    """Load known Inducks positions for this issue from inducks.sqlite as {svcode/norm_title: pos}."""
     db_path = find_inducks_sqlite()
     if not db_path or not db_path.exists():
         return {}
@@ -172,7 +146,7 @@ def load_positions_from_db(issue_code: str) -> Dict[str, str]:
 
 
 def extract_page_hint(title: str, tags: Dict[str, str]) -> Optional[int]:
-    """Détecte une indication de numéro de page présente dans le titre ou les tags (ex: 'PAC.95', 'p.44')."""
+    """Detect a page number hint in a title or tags (e.g. 'PAC.95', 'p.44')."""
     m = re.search(r"\b(?:pa[cg]\.?\s*|page\s*|p\.\s*)(\d{1,4})\b", title, re.IGNORECASE)
     if m:
         val = int(m.group(1))
@@ -182,7 +156,7 @@ def extract_page_hint(title: str, tags: Dict[str, str]) -> Optional[int]:
 
 
 def find_companion_archive(dbi_path: Path) -> Optional[Path]:
-    """Cherche une archive correspondante (.cbz, .cbr, .pdf) dans le même dossier."""
+    """Find a matching companion archive (.cbz, .cbr, .pdf) in the same folder."""
     parent = dbi_path.parent
     stem = dbi_path.stem
     clean_stem = re.sub(r"^(?:[a-z]{2}[_.-])?", "", stem, flags=re.I)
@@ -196,7 +170,7 @@ def find_companion_archive(dbi_path: Path) -> Optional[Path]:
         if cand.exists() and cand.is_file():
             return cand
 
-    # Recherche plus large par préfixe
+    # Broader prefix search
     for f in parent.glob(f"*{clean_stem}*"):
         if f.suffix.lower() in (".cbz", ".cbr", ".pdf", ".zip") and f.is_file():
             return f
@@ -206,12 +180,9 @@ def find_companion_archive(dbi_path: Path) -> Optional[Path]:
 
 def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[int, Optional[int]]:
     """
-    Détecte l'écart éventuel (offset) entre le numéro de fichier du scan et le numéro de folio
-    imprimé sur la page, ainsi que la page imprimée de début de premier contenu si détectable.
-    - Échantillonne quelques pages typiques de début de numéro (p.7, p.12, p.19, p.21...).
-    - Si les folios imprimés lus par OCR concordent unanimement vers un décalage régulier,
-      cet offset est retourné (ex: fichier 19 avec folio 17 -> offset = -2 pour page imprimée).
-    - Retourne (offset, first_content_folio_start).
+    Detect any offset between scan file page number and printed folio number,
+    and the printed start page of the first content if detectable.
+    Returns (offset, first_content_folio_start).
     """
     try:
         from ..pipeline.archive_loader import LazyArchive
@@ -223,7 +194,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
         if total < 10:
             return 0, None
 
-        # Échantillons ciblés dans les premières planches d'histoires
+        # Targeted samples in the first story pages
         sample_indices = [idx for idx in [6, 11, 18, 20, 24] if idx < total]
         detected_diffs: List[int] = []
         first_folio_info: Optional[Tuple[int, int]] = None  # (scan_page_num, folio)
@@ -234,7 +205,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
             scan_page_num = s_idx + 1
             sys.stdout.write(f"\r     ⏳ Analyse marge page scan {scan_page_num}/{total}... ")
             sys.stdout.flush()
-            # Optimisation : OCR uniquement sur les marges (bas/haut), 8x plus rapide
+            # OCR margins only (top/bottom) for speed
             margin_lines = extract_margin_text(archive, s_idx)
             folio = extract_printed_folio(margin_lines, scan_page_num)
             if folio is not None and 1 <= folio <= scan_page_num:
@@ -245,7 +216,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
                 if first_folio_info is None:
                     first_folio_info = (scan_page_num, folio)
 
-                # Optimisation : Dès que 2 mesures consécutives concordent parfaitement, arrêt immédiat
+                # Stop early once 2 consecutive measurements agree
                 if len(detected_diffs) >= 2 and len(set(detected_diffs)) == 1:
                     break
                 if len(detected_diffs) >= max_samples:
@@ -261,9 +232,8 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
             first_content_start = None
             if first_folio_info:
                 scan_num, f_num = first_folio_info
-                # Si le premier folio est sur scan_num (ex: folio 5 sur scan 7),
-                # la page de contenu juste avant (scan 6) démarre à folio 4.
-                # En appliquant l'offset détecté : (scan_num - 1) + most_common_diff
+                # If the first folio is on scan_num (e.g. folio 5 on scan 7), the preceding content
+                # page (scan 6) starts at (scan_num - 1) + most_common_diff.
                 first_content_start = max(1, (scan_num - 1) + most_common_diff)
             return most_common_diff, first_content_start
     except Exception:
@@ -272,7 +242,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
 
 
 def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
-    """Extrait la table de correspondance (titre/storycode -> page réelle) d'une archive."""
+    """Extract (normalized_title -> real_page) mapping from an archive's table of contents."""
     mapping: Dict[str, int] = {}
     try:
         from ..pipeline.archive_loader import LazyArchive
@@ -283,7 +253,7 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
         total_p = archive.total_pages
 
         sommario_texts = []
-        # Ordre de recherche ciblé : début habituel (3, 4, 5, 6, 2) puis fin (dernières pages pour intégrales)
+        # Search usual TOC pages first (3..6, 2, 7, 8), then trailing pages for collected editions
         candidate_pages: List[int] = []
         for p in [3, 4, 5, 6, 2, 7, 8]:
             if p <= total_p and p not in candidate_pages:
@@ -316,7 +286,7 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
                         sommario_texts.append((p_num, full_lines))
                 else:
                     sommario_texts.append((p_num, full_lines))
-                # Dès qu'un sommaire a été identifié et extrait, on s'arrête
+                # Stop once a TOC is found and extracted
                 break
 
         sys.stdout.write("\r                                                                                \r")
@@ -341,16 +311,16 @@ def calculate_entry_pages(
     offset: int = 0,
     first_detected_start: Optional[int] = None
 ) -> List[Tuple[int, str]]:
-    """Calcule la page physique (1..N) et le suffixe d'entrée pour chaque entrée du bloc."""
+    """Compute physical page (1..N) and entry suffix for each entry in the block."""
     if not positions_map:
         positions_map = {}
     if not archive_mapping:
         archive_mapping = {}
 
     assigned_pages: List[Optional[int]] = [None] * len(entries)
-    assigned_pages[0] = 1  # Entrée 0 = Couverture avant
+    assigned_pages[0] = 1  # Entry 0 = front cover
 
-    # Pré-calcul des intervalles de longueurs dans le sommaire
+    # Precompute page spans between TOC entries
     sorted_toc_pages = sorted(archive_mapping.values()) if archive_mapping else []
     toc_lengths: Dict[int, int] = {}
     for i, p in enumerate(sorted_toc_pages):
@@ -412,13 +382,13 @@ def calculate_entry_pages(
 
         return None
 
-    # Étape 1 : Assigner toutes les entrées matchées par le sommaire
+    # Step 1: Assign all entries matched by the TOC
     for idx in range(1, len(entries)):
         p = match_toc(entries[idx])
         if p is not None:
             assigned_pages[idx] = p
 
-    # Étape 2 : Assigner les positions officielles Inducks déjà enregistrées
+    # Step 2: Assign official Inducks positions already recorded
     for idx in range(1, len(entries)):
         if assigned_pages[idx] is None:
             svcode = entries[idx].get("storycode", "").strip()
@@ -429,7 +399,7 @@ def calculate_entry_pages(
                 if p_val is not None:
                     assigned_pages[idx] = p_val
 
-    # Étape 3 : Rétro-propagation vers les articles préliminaires si la 1ère ancre est identifiée
+    # Step 3: Back-propagate to preliminary entries once the first anchor is known
     first_anchored_idx = None
     for idx in range(1, len(entries)):
         if assigned_pages[idx] is not None:
@@ -454,7 +424,7 @@ def calculate_entry_pages(
                 curr_p -= max(length, 1)
                 assigned_pages[idx] = curr_p
 
-        # Raccordement des entrées incluses (ex: includedin:bb)
+        # Link included sub-entries (e.g. includedin:bb)
         for idx in range(1, first_anchored_idx):
             if assigned_pages[idx] is None:
                 tags = entries[idx].get("tags", {}) if isinstance(entries[idx].get("tags"), dict) else {}
@@ -467,7 +437,7 @@ def calculate_entry_pages(
                 if assigned_pages[idx] is None:
                     assigned_pages[idx] = assigned_pages[idx - 1]
 
-    # Étape 4 : Propagation séquentielle pour combler le reste
+    # Step 4: Forward-propagate sequentially to fill remaining entries
     start_val = start_page or first_detected_start
     if start_val is None:
         if len(entries) > 1 and entries[1].get("pagel") == "i":
@@ -482,7 +452,7 @@ def calculate_entry_pages(
         else:
             assigned_pages[idx] = current_page
 
-        # Si c'est la dernière entrée et couverture arrière
+        # Last entry as back cover
         if idx == len(entries) - 1 and entries[idx].get("pagel") == "c" and total_pages > 1:
             assigned_pages[idx] = total_pages
             continue
@@ -495,7 +465,7 @@ def calculate_entry_pages(
         if not is_sub:
             current_page += max(length, 1)
 
-    # Étape 5 : Gestion des collisions de page et conventions de sous-entrées Bolderbast
+    # Step 5: Resolve page collisions and Bolderbast sub-entry conventions
     final_assigned = [p if p is not None else 1 for p in assigned_pages]
     page_counts: Dict[int, int] = {}
     for p in final_assigned:
@@ -547,10 +517,7 @@ def calculate_entry_pages(
 
 
 def update_entry_line(line: str, new_entry_code: str) -> str:
-    """Remplace la colonne entrycode (0..12) dans la ligne Bolderbast originale.
-    Si le code dépasse 12 caractères, place '->' et ajoute [entrycode:{code}].
-    Conserve rigoureusement les 52 colonnes et tous les attributs/tags originaux.
-    """
+    """Replace entrycode column (0..12) in the original Bolderbast line, using '->' + [entrycode:...] if > 12 chars."""
     if len(new_entry_code) <= 12:
         code_col = new_entry_code.ljust(12)
         rest = line[12:]
@@ -572,7 +539,7 @@ def reindex_block(
     offset: int = 0,
     first_detected_start: Optional[int] = None
 ) -> Tuple[L.Block, List[Dict[str, Any]]]:
-    """Renumérote toutes les entrées d'un bloc DBI par page."""
+    """Renumber all entries of a DBI block by page."""
     header = block.header
     header_tags = L.tags_of(header)
 
@@ -600,7 +567,7 @@ def reindex_block(
         first_detected_start=first_detected_start
     )
 
-    # Harmoniser scrupuleusement l'espacement de l'en-tête h3 avec celui des entrées
+    # Match h3 header spacing with the entry lines
     header_line = block.lines[0]
     if entries and len(block.lines) > 1:
         first_entry = entries[0].get("entrycode", "").strip()
@@ -625,7 +592,7 @@ def reindex_block(
         orig_code = e.get("entrycode", "").strip()
         page_num, suffix = computed[entry_idx]
 
-        # Conserver scrupuleusement l'espacement d'origine du préfixe
+        # Preserve original prefix spacing
         base_prefix, _ = split_entry_code(orig_code, block.code)
         if not base_prefix:
             base_prefix = block.code
@@ -649,7 +616,7 @@ def reindex_block(
 
 
 def print_summary_table(changes: List[Dict[str, Any]]) -> None:
-    """Affiche le récapitulatif des changements avec un alignement propre et lisible."""
+    """Print a formatted summary table of renumbering changes."""
     say("\n  📋 Tableau de conversion de la numérotation :", "cyan+bold")
     say("  " + "─" * 78, "gray")
     say(f"  {'Ancien code':<14} {'Nouveau code':<15} {'Page':<6} {'Nb p.':<6} {'Histoire / Titre'}", "bold")
@@ -681,7 +648,7 @@ def run_reindexing(
     check_dizni: bool = False,
     dry_run: bool = False
 ) -> Optional[Path]:
-    """Exécute la conversion de numérotation pour un fichier DBI ou un code de numéro."""
+    """Run page-number reindexing for a DBI file, archive, or issue code."""
     target_path = Path(target)
     source_content = ""
     is_file = target_path.exists() and target_path.is_file()
@@ -699,7 +666,6 @@ def run_reindexing(
             archive = LazyArchive(archive_path)
             db = InducksDb()
             pub_code, issue_num, issdate, price = parse_cover_metadata(archive.get_page_bytes(0), archive_path, db=db)
-            short_pub = pub_code.split("/")[-1].upper()
             say(f"[*] Publication & numéro identifiés : {pub_code} #{issue_num}", "green+bold")
 
             ref_issue = parse_reference_issue(pub_code, issue_num)
@@ -735,10 +701,7 @@ def run_reindexing(
         say(f"[ERREUR] Impossible de charger l'index source : {target}", "red+bold")
         return None
 
-    # Réparation automatique de tout mojibake hérité du fichier source
-    source_content = heal_mojibake(source_content)
-
-    # Détection d'archive compagne si non spécifiée
+    # Auto-detect companion archive if not specified
     archive_file = Path(archive_path) if archive_path else None
     if not archive_file and is_file:
         archive_file = find_companion_archive(target_path)
@@ -752,7 +715,7 @@ def run_reindexing(
         say("[*] Aucun sommaire détecté dans le scan (pagination par propagation des longueurs).", "gray")
 
     first_detected_start: Optional[int] = None
-    # Détection automatique de l'offset par foliotage imprimé si non forcé
+    # Auto-detect page offset from printed folio numbers if not forced
     if archive_file:
         auto_offset, detected_start = detect_scan_page_offset(archive_file)
         if offset == 0 and auto_offset != 0:
@@ -767,7 +730,7 @@ def run_reindexing(
         say("[ERREUR] Aucun bloc de numéro valide (ligne h3) trouvé dans l'index.", "red+bold")
         return None
 
-    say("  ⚙️  Calcul et alignement de la numérotation Bolderbast...", "cyan")
+    say("  Calcul et alignement de la numérotation Bolderbast...", "cyan")
 
     all_changes = []
     reindexed_blocks = []

@@ -230,13 +230,13 @@ def parse_reference_issue(pub_code: str, issue_num: str) -> Optional[DbiIssue]:
         comment=m_comment.group(1).strip() if m_comment else ""
     )
 
-    # Parse entries (colonnes et balises Bolderbast : inducks_dbi.lines, la même lecture que le contrôle Dizni)
+    # Parse entries using Bolderbast columns and tags (inducks_dbi.lines, same as Dizni check)
     for line_str in lines_block[1:]:
         if len(line_str) < 26:
             continue
         fields = dbi_lines.parse_entry(line_str)
-        # Code trop long pour sa colonne : « -> » et le vrai code en [entrycode:] / [storycode:]
-        # (JM 3880-81p12) ; parse_entry les a déjà repris des balises.
+        # Code too long for its column: '->' with real code in [entrycode:] / [storycode:];
+        # parse_entry already resolved them from tags.
         tag_dict = dbi_lines.tags_of(line_str[52:])
         tag_dict.pop("entrycode", None)
         tag_dict.pop("storycode", None)

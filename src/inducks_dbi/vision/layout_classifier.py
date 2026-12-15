@@ -221,17 +221,15 @@ def analyze_page_structure(image_bytes: bytes) -> PageStructure:
 
 
 def count_tiers(image_bytes: bytes) -> int:
-    """Nombre de bandes d'une page de BD : blocs séparés par des gouttières horizontales de la
-    couleur du fond (prise dans la marge extérieure, blanche ou non) ou par les contours de cases.
-    0 si illisible."""
+    """Tier count of a comic page: blocks separated by horizontal gutters matching the outer
+    margin background color or by panel borders. Returns 0 if unreadable."""
     st = analyze_page_structure(image_bytes)
     return st.tiers
 
 
 def story_tiers(pages: List[bytes]) -> str:
-    """Bandes par page d'une histoire (pagel, xe18) : la valeur de la majorité de ses pages,
-    première page exclue (titre, grande case) si >= 3 pages. Retourne 's' si disposition irrégulière,
-    vide si indéterminée."""
+    """Tiers per page of a story (pagel, xe18): majority value across its pages (excluding page 1
+    when >= 3 pages). Returns 's' if irregular, empty string if undetermined."""
     if not pages:
         return ""
     sample = pages[1:] if len(pages) >= 3 else pages
@@ -251,9 +249,8 @@ def story_tiers(pages: List[bytes]) -> str:
 
 
 def estimate_brokpg_from_image(image_bytes: bytes) -> Tuple[int, str]:
-    """Estime la fraction de page (Bolderbast brokpg, xe18) d'une planche isolée ou partielle.
-    Retourne (delta_pages, brokpg) où brokpg ∈ {'', 'q', 'd', 'h', '2/3', '3/4'}.
-    """
+    """Estimate page fraction (Bolderbast brokpg, xe18) of a partial or single-page panel.
+    Returns (delta_pages, brokpg) where brokpg is in {'', 'q', 'd', 'h', '2/3', '3/4'}."""
     st = analyze_page_structure(image_bytes)
     if st.panel_count == 0 or st.panel_height_ratio <= 0.0:
         return (1, "")
@@ -281,15 +278,15 @@ def classify_entry_type(
     has_comic_credits: bool = False,
     item_pages: int = 1,
 ) -> PageClassification:
-    """Classifie une page/entrée selon les règles Bolderbast (xe18, xe24) :
-    - 'cover' ('c') : UNIQUEMENT pour la couverture (entrée a, page 1).
-    - 'game' ('g') : jeux, quiz, mots croisés, énigmes.
-    - 'article' ('a') / 'text' ('t') : articles rédactionnels ou nouvelles illustrées.
-    - 'illustration' ('i') : illustration pleine page (ou intérieure) sans grille BD.
-    - 'gag' ('1a' ou '2'..'5') : gag BD d'une page ou fraction de page.
-    - 'story' ('2'..'9' / 's') : histoire en bande dessinée.
+    """Classify a page/entry per Bolderbast rules (xe18, xe24):
+    - 'cover' ('c'): ONLY for the front cover (entry a, page 1).
+    - 'game' ('g'): games, quizzes, crosswords, puzzles.
+    - 'article' ('a') / 'text' ('t'): editorial articles or illustrated stories.
+    - 'illustration' ('i'): full-page (or interior) illustration without comic grid.
+    - 'gag' ('1a' or '2'..'5'): single-page or subpage comic gag.
+    - 'story' ('2'..'9' / 's'): multi-panel comic story.
     """
-    # Bolderbast xe24 : 'c' est strictement réservé à la couverture (entrée a, page 1)
+    # Bolderbast xe24: 'c' is strictly reserved for the cover (entry a, page 1)
     if is_cover and page_num == 1:
         return PageClassification(kind="cover", pagel="c", tiers=1, brokpg="", confidence=1.0)
 
@@ -297,14 +294,14 @@ def classify_entry_type(
     ocr_txt = " ".join(ocr_lines or [])
     ocr_top = " ".join((ocr_lines or [])[:12])
 
-    # 1. Jeux / Énigmes ('g') — prioritaire si mots-clés de jeu et aucun code d'histoire BD
+    # 1. Games / Puzzles ('g') — priority if game keywords and no comic story code
     if not has_story_code and not has_comic_credits and _GAME_KW_RE.search(ocr_top):
         return PageClassification(kind="game", pagel="g", tiers=0, brokpg="", confidence=0.88)
 
-    # 2. Texte narratif ('t') ou Article ('a') sans grille BD multi-bandes
+    # 2. Text story ('t') or Article ('a') without multi-tier comic grid
     is_multi_tier_comic = (st.tiers >= 2 and st.panel_count >= 3)
     if not has_story_code and not has_comic_credits and not is_multi_tier_comic:
-        # Beaucoup de lignes de texte horizontales = article ou nouvelle illustrée
+        # High density of horizontal text lines indicates an article or illustrated story
         if st.text_line_density >= 10 or (st.text_line_density >= 6 and _ARTICLE_KW_RE.search(ocr_txt)):
             if _TEXT_STORY_KW_RE.search(ocr_top):
                 return PageClassification(kind="text", pagel="t", tiers=0, brokpg="", confidence=0.82)
@@ -312,14 +309,14 @@ def classify_entry_type(
         if _ARTICLE_KW_RE.search(ocr_top) and st.panel_count <= 2 and len(ocr_txt) > 180:
             return PageClassification(kind="article", pagel="a", tiers=0, brokpg="", confidence=0.78)
 
-    # 3. Gag BD (1 page ou < 1 page) vs Illustration ('i')
+    # 3. Comic gag (<= 1 page) vs Illustration ('i')
     if item_pages <= 1 and not is_multi_tier_comic:
         if _GAG_SERIES_RE.search(ocr_top) or (has_story_code and st.panel_count >= 1):
             pagel = "1a" if st.tiers <= 1 else str(min(9, st.tiers))
             _, brk = estimate_brokpg_from_image(image_bytes)
             return PageClassification(kind="gag", pagel=pagel, tiers=max(1, st.tiers), brokpg=brk, confidence=0.82)
 
-        # Détection YOLOv8 de bulles de dialogue : distingue un gag 1-case d'une pure illustration
+        # YOLOv8 speech-bubble detection: distinguishes a 1-panel gag from a pure illustration
         from .comic_vision import detect_comic_bubbles
         vis = detect_comic_bubbles(image_bytes)
         if vis.available and vis.speech_bubbles >= 1:
@@ -327,15 +324,15 @@ def classify_entry_type(
             _, brk = estimate_brokpg_from_image(image_bytes)
             return PageClassification(kind="gag", pagel=pagel, tiers=max(1, st.tiers), brokpg=brk, confidence=0.90)
 
-        # Illustration pure : 0 ou 1 grand cadre, faible densité de texte, aucune bulle, pas de code BD
+        # Pure illustration: 0-1 large frame, low text density, no bubbles, no story code
         if st.panel_count <= 1 and st.text_line_density < 6:
             return PageClassification(kind="illustration", pagel="i", tiers=0, brokpg="", confidence=0.85 if vis.available else 0.78)
 
-        # Fallback 1-case / gag si crédits BD présents
+        # Fallback 1-panel gag if comic credits are present
         if has_comic_credits or has_story_code:
             return PageClassification(kind="gag", pagel="1a", tiers=1, brokpg="", confidence=0.72)
 
-    # 4. Bande dessinée (histoire ou gag multi-bandes)
+    # 4. Comic strip (story or multi-tier gag)
     tiers_val = st.tiers if st.tiers >= 2 else (4 if item_pages > 1 else 1)
     if item_pages <= 1 and (st.tiers >= 2 or has_story_code or has_comic_credits):
         pagel = "1a" if tiers_val == 1 else str(min(9, tiers_val))

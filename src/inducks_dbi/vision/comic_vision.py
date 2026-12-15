@@ -29,7 +29,7 @@ class ComicVisionResult:
 
 
 def _load_bubble_model():
-    """Charge (et télécharge une seule fois si nécessaire) le modèle YOLOv8 de bulles BD."""
+    """Load (and download once if needed) the YOLOv8 comic speech-bubble detector model."""
     if "bubble" in _MODEL_CACHE:
         return _MODEL_CACHE["bubble"]
 
@@ -68,7 +68,7 @@ def _load_bubble_model():
 
 
 def detect_comic_bubbles(image_bytes: bytes, conf: float = 0.30) -> ComicVisionResult:
-    """Détecte les bulles de dialogue BD sur une image avec YOLOv8 (`available=False` si indisponible)."""
+    """Detect comic speech bubbles on an image with YOLOv8 (`available=False` if unavailable)."""
     model = _load_bubble_model()
     if model is None:
         return ComicVisionResult(available=False, speech_bubbles=0, comic_texts=0)

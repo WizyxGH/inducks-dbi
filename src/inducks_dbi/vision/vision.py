@@ -47,10 +47,7 @@ def _default_models_dir() -> Path:
     env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
     if env_dir:
         return Path(env_dir)
-    dcv = Path(__file__).resolve().parents[4] / "vision" / "pipeline" / "models"
-    if dcv.exists():
-        return dcv
-    return Path(__file__).resolve().parents[4] / "transcript" / "pipeline" / "models"
+    return Path(__file__).resolve().parents[4] / "vision" / "pipeline" / "models"
 
 
 def _default_cover_index_path() -> Optional[Path]:

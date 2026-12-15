@@ -1,4 +1,4 @@
-"""Story exporter for unprecedented (inédit) stories.
+"""Story exporter for new (unindexed) stories.
 
 When an issue introduces new stories that have never been indexed in Inducks:
 - Italian publications (I-coded, e.g. 'I TL 3704-1') are exported in FSB format (stories/fsb/TL.fsb)
@@ -40,7 +40,7 @@ def resolve_it_character_name(char: str, conn=None) -> str:
 
 
 def is_inedit_story(entry: DbiEntry, pub_code: str, issue_num: str, db) -> bool:
-    """Determine if an entry corresponds to a newly introduced, unprecedented story (inédit).
+    """Determine if an entry corresponds to a newly introduced, unindexed story.
 
     An entry is considered an inédit if:
     - It is a story (starts with 'I ' for Italian publications, not an illustration 'IC ').
@@ -64,7 +64,7 @@ def is_inedit_story(entry: DbiEntry, pub_code: str, issue_num: str, db) -> bool:
     if is_this_issue_story:
         return True
 
-    # If the story belongs to an earlier multi-part saga (e.g. 'I TL 3701-1P'), it is not inédit in 3704
+    # If the story belongs to an earlier multi-part saga (e.g. 'I TL 3701-1P'), it is not new in 3704
     if re.search(r"\b\d+P\b", code):
         return False
 
@@ -114,7 +114,7 @@ def export_inedits_for_issue(
     output_dir: str,
     issue_date: str = "",
 ) -> Dict[str, str]:
-    """Export all inédit stories of an issue into appropriate .fsb or .dbs files.
+    """Export all new (unindexed) stories of an issue into appropriate .fsb or .dbs files.
 
     Returns a dictionary mapping generated file paths to target Inducks repository locations.
     """

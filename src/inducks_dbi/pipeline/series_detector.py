@@ -7,14 +7,9 @@ Uses known series from Inducks to:
 3. Prevent polluting the story title with the series logo name.
 """
 
-import json
 import re
-import difflib
-from pathlib import Path
 from typing import List, Tuple, Optional, Dict
-from ..accents import language, plain
-
-SERIES_FILE = Path(__file__).resolve().parent.parent / "data" / "known_series.json"
+from ..accents import fuzzy_ratio, language, plain
 
 _CACHED_SERIES: Dict[str, List[Tuple[str, str]]] = {}
 
@@ -22,7 +17,7 @@ _CACHED_SERIES: Dict[str, List[Tuple[str, str]]] = {}
 def load_series_for_country(country: str = "it") -> List[Tuple[str, str]]:
     """
     Returns list of (normalized_series, original_series) for the specified country.
-    Reads Inducks `subseries` table from inducks_cache.db when available, falling back to known_series.json.
+    Reads Inducks `subseries` table from inducks_cache.db.
     """
     c_key = country.lower()
     if c_key in _CACHED_SERIES:
@@ -44,14 +39,6 @@ def load_series_for_country(country: str = "it") -> List[Tuple[str, str]]:
     except Exception:
         pass
 
-    if not raw_list and SERIES_FILE.exists():
-        try:
-            with open(SERIES_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                raw_list = data.get(c_key, []) + data.get("xx", [])
-        except Exception:
-            pass
-
     series_list = []
     seen = set()
     for s in raw_list:
@@ -66,7 +53,7 @@ def load_series_for_country(country: str = "it") -> List[Tuple[str, str]]:
     return series_list
 
 
-def detect_series_in_lines(ocr_lines: List[str], country: str = "it", min_ratio: float = 0.78) -> Tuple[Optional[str], Optional[str]]:
+def detect_series_in_lines(ocr_lines: List[str], country: str = "it", min_ratio: float = 0.85) -> Tuple[Optional[str], Optional[str]]:
     """
     Scans lines of a splash or gag page to find a matching series logo.
     Returns (series_name, candidate_episode_title).
@@ -77,27 +64,33 @@ def detect_series_in_lines(ocr_lines: List[str], country: str = "it", min_ratio:
 
     cleaned_lines = [l.strip() for l in ocr_lines if l.strip()]
 
+    chunks = [
+        (j, plain("".join(cleaned_lines[i:j])).upper().replace(" ", ""))
+        for i in range(len(cleaned_lines))
+        for j in range(i + 1, min(i + 3, len(cleaned_lines) + 1))
+    ]
+    chunks = [(j, c) for j, c in chunks if c]
+
     best_match = None
     best_score = -1.0
     best_end_idx = -1
 
     for norm_ser, orig_ser in series_db:
-        # Check single lines and 2-line chunks
-        for i in range(len(cleaned_lines)):
-            for j in range(i + 1, min(i + 3, len(cleaned_lines) + 1)):
-                chunk = "".join(cleaned_lines[i:j])
-                chunk_norm = plain(chunk).upper().replace(" ", "")
+        la = len(norm_ser)
+        for j, chunk_norm in chunks:
+            lb = len(chunk_norm)
+            if (2 * min(la, lb)) / (la + lb) < min_ratio:
+                continue
 
-                # Exact substring or high fuzzy ratio
-                if norm_ser in chunk_norm or chunk_norm in norm_ser:
-                    score = min(len(norm_ser), len(chunk_norm)) / max(len(norm_ser), len(chunk_norm))
-                else:
-                    score = difflib.SequenceMatcher(None, norm_ser, chunk_norm).ratio()
+            if norm_ser in chunk_norm or chunk_norm in norm_ser:
+                score = min(la, lb) / max(la, lb)
+            else:
+                score = fuzzy_ratio(norm_ser, chunk_norm)
 
-                if score >= min_ratio and score > best_score:
-                    best_score = score
-                    best_match = orig_ser
-                    best_end_idx = j
+            if score >= min_ratio and score > best_score:
+                best_score = score
+                best_match = orig_ser
+                best_end_idx = j
 
     if best_match:
         # Candidate title is the next non-empty, non-technical line

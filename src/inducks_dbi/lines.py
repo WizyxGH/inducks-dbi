@@ -109,7 +109,7 @@ def natural_key(code: str):
 
 
 def belongs(code: str, issue: str) -> bool:
-    """« de/LTB 613p005 » appartient à « de/LTB 613 » ; « de/LTB 6130 » et « de/LTB 613A » non."""
+    """'de/LTB 613p005' belongs to 'de/LTB 613'; 'de/LTB 6130' and 'de/LTB 613A' do not."""
     code, issue = norm(code), norm(issue)
     if code == issue:
         return True
@@ -117,14 +117,14 @@ def belongs(code: str, issue: str) -> bool:
 
 
 def compare_blocks(generated: Block, official: Block) -> List[str]:
-    """Différences lisibles entre un numéro généré et l'index officiel du même numéro."""
+    """Human-readable differences between a generated issue and the official index."""
     diffs = []
     gen_tags, off_tags = tags_of(generated.header), tags_of(official.header)
     for name in ("issdate", "price", "pages", "isstrans"):
         if gen_tags.get(name, "") != off_tags.get(name, ""):
             diffs.append(f"en-tête [{name}] : généré « {gen_tags.get(name, '')} », officiel « {off_tags.get(name, '')} »")
     def suffix(block: Block, entry: Dict[str, str]) -> str:
-        """Code d'entrée sans le numéro : « p005 » ; rapproche aussi LTB 609p005 de LTB 609Ap005."""
+        """Entry code without issue prefix (e.g. 'p005'); matches LTB 609p005 with LTB 609Ap005."""
         code = norm(entry["entrycode"])
         return code[len(block.code):] if code.startswith(block.code) else code
 
@@ -235,6 +235,6 @@ def format_entry(entry: Dict[str, str | int]) -> str:
 
 
 def page_suffix(page: int, total_pages: int, sub_letter: str = "") -> str:
-    """Génère le suffixe paginé Bolderbast (p01..p99 si <= 99 pages, sinon p001..p999)."""
+    """Generate Bolderbast page suffix (p01..p99 if <= 99 pages, else p001..p999)."""
     digits = 2 if total_pages <= 99 else 3
     return f"p{page:0{digits}d}{sub_letter}"

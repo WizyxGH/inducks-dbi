@@ -63,7 +63,7 @@ def svn_root() -> Path:
 
 
 def cache_dir() -> Path:
-    """Compilation de Dizni et résultats de référence : hors dépôt (sources Inducks privées)."""
+    """Dizni build and baseline cache directory (kept outside repo due to private Inducks sources)."""
     configured = config("DIZNI_CACHE_DIR")
     base = Path(configured) if configured else Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Archiving-Helper" / "dizni"
     base.mkdir(parents=True, exist_ok=True)
@@ -74,7 +74,7 @@ def compiler() -> Optional[str]:
     found = _find_executable("DIZNI_CXX", ("g++",))
     if found:
         return found
-    # MinGW installé par WinGet (BrechtSanders.WinLibs) : hors PATH par défaut.
+    # MinGW installed by WinGet (BrechtSanders.WinLibs) is not on PATH by default.
     packages = Path(os.environ.get("LOCALAPPDATA") or "") / "Microsoft" / "WinGet" / "Packages"
     for candidate in sorted(packages.glob("*/mingw64/bin/g++.exe")) if packages.is_dir() else []:
         return str(candidate)
@@ -84,7 +84,7 @@ def compiler() -> Optional[str]:
 # ── Compilation ────────────────────────────────────────────────────────────
 
 def ensure_dizni() -> Path:
-    """dizni.exe à jour avec les sources du SVN (recompilé quand une source est plus récente)."""
+    """Ensure dizni.exe is up to date with SVN sources (recompiled when any source is newer)."""
     sources = svn_root() / "programs" / "dizni"
     cpp_files = sorted(sources.glob("*.cpp"))
     if not cpp_files:
@@ -129,18 +129,18 @@ def ensure_dizni() -> Path:
     return exe
 
 
-# ── Pays et fichiers d'index ───────────────────────────────────────────────
+# ── Countries and index files ───────────────────────────────────────────────
 
 @dataclass
 class CountryFiles:
     code: str
-    dirs: List[str]          # dossiers relatifs au SVN (issues/de, issues/xx…)
-    patterns: List[str]      # noms de fichiers (« * » = tous les .dbi du dossier)
-    story_prefixes: List[str]  # codes d'histoire que l'index du pays peut créer (« FC », « I »)
+    dirs: List[str]          # SVN-relative folders (issues/de, issues/xx...)
+    patterns: List[str]      # File globs ('*' = all .dbi in folder)
+    story_prefixes: List[str]  # Story code prefixes the country index may create ('FC', 'I')
 
 
 def country_files(country: str) -> CountryFiles:
-    """Fichiers d'index d'un pays selon auxil/countries.dbx (la même table que Dizni)."""
+    """Index files for a country from auxil/countries.dbx (same table Dizni uses)."""
     rows = (svn_root() / "auxil" / "countries.dbx").read_text(encoding="utf-8", errors="replace").splitlines()
     for row in rows[1:]:
         cells = [c.strip() for c in row.split("^")]
@@ -150,8 +150,8 @@ def country_files(country: str) -> CountryFiles:
                 if len(cells) > f and cells[d] and cells[f]:
                     dirs.append(cells[d])
                     patterns.append(cells[f])
-            # autostoryitemstarts, allowedstoryitemstarts : un code de ce début absent de la base
-            # est une histoire que l'index définit lui-même (couverture d'un nouveau numéro).
+            # autostoryitemstarts / allowedstoryitemstarts: codes with these prefixes absent from DB
+            # are new stories defined by the index itself (e.g. a new issue's cover).
             prefixes = [p.strip() for i in (8, 9) if len(cells) > i for p in cells[i].split(",") if p.strip()]
             return CountryFiles(country, dirs, patterns, prefixes)
     raise ValueError(f"pays inconnu d'Inducks : {country}")
@@ -174,7 +174,7 @@ def read_index(path: Path) -> Tuple[List[str], str]:
     return raw.splitlines(), newline
 
 
-# ── Arbre candidat ─────────────────────────────────────────────────────────
+# ── Candidate tree ──────────────────────────────────────────────────────────
 
 def is_link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(os.path, "isjunction") and os.path.isjunction(path))
@@ -189,8 +189,7 @@ def link_dir(target: Path, link: Path) -> None:
 
 
 def remove_tree(root: Path) -> None:
-    """Supprime l'arbre de travail : d'abord les jonctions (le lien seul, jamais la cible),
-    puis le reste, après avoir vérifié qu'aucune jonction n'y subsiste."""
+    """Remove work tree: unlink junctions first (never the target), then remove the rest."""
     if not root.exists():
         return
     for dirpath, dirnames, _ in os.walk(root, followlinks=False):
@@ -206,7 +205,7 @@ def remove_tree(root: Path) -> None:
 
 
 def build_tree(svn: Path, work: Path, copied_dirs: Iterable[str]) -> Path:
-    """Arbre lu par Dizni : dossiers du pays copiés, tout le reste relié au SVN."""
+    """Tree read by Dizni: country folders copied, everything else linked to SVN."""
     tree = work / "svn"
     tree.mkdir(parents=True)
     copied = {Path(d).parts for d in copied_dirs}
@@ -232,11 +231,11 @@ def build_tree(svn: Path, work: Path, copied_dirs: Iterable[str]) -> Path:
     return tree
 
 
-# ── Remplacement des numéros ───────────────────────────────────────────────
+# ── Issue replacement ───────────────────────────────────────────────────────
 
 def merge_blocks(tree: Path, svn: Path, files: CountryFiles, generated: List[dbi_lines.Block]) -> Dict[str, dict]:
-    """Remplace (ou insère) chaque numéro généré dans l'index du pays de l'arbre candidat.
-    Renvoie, par numéro, l'origine du bloc officiel (fichier) ou la raison d'un refus."""
+    """Replace or insert each generated issue in the candidate tree's country index.
+    Returns per-issue status (official block/file or refusal reason)."""
     paths = index_paths(svn, files)
     loaded = {p: read_index(p) for p in paths}
     segments = {p: dbi_lines.split_blocks(lines) for p, (lines, _) in loaded.items()}
@@ -256,7 +255,7 @@ def merge_blocks(tree: Path, svn: Path, files: CountryFiles, generated: List[dbi
             segments[p][i] = block
         else:
             new_blocks.append(block)
-    # Numéro absent d'Inducks : à sa place parmi les numéros de la même publication.
+    # Issue absent from Inducks: insert in natural order among issues of the same publication.
     for block in new_blocks:
         variant = next((c for c in (block.code + "A", block.code + "a") if c in where), None)
         pub, key = dbi_lines.publication(block.code), dbi_lines.natural_key(block.code)
@@ -271,7 +270,7 @@ def merge_blocks(tree: Path, svn: Path, files: CountryFiles, generated: List[dbi
         at = next(i for i, s in enumerate(segments[p]) if s is anchor)
         segments[p].insert(at + 1 if before else at, block)
         status[block.code] = {"official": None, "file": p}
-        if variant:  # Inducks indexe ce numéro en variantes (LTB 609A, B, C) : comparer à la première
+        if variant:  # Inducks splits this issue into variants (LTB 609A, B, C): compare against the first
             status[block.code].update(official=original[variant], variant=variant)
 
     for p, segs in segments.items():
@@ -337,7 +336,7 @@ def svn_fingerprint(svn: Path, exe: Path) -> str:
 
 
 def baseline(exe: Path, svn: Path) -> List[Message]:
-    """Messages de Dizni sur le SVN tel quel, recalculés seulement quand le SVN a changé."""
+    """Baseline Dizni messages on untouched SVN, recomputed only when SVN changes."""
     stamp = svn_fingerprint(svn, exe)
     cache = cache_dir() / "baseline.json.gz"
     if cache.exists():
@@ -356,7 +355,7 @@ def baseline(exe: Path, svn: Path) -> List[Message]:
 
 
 def concerns(message: Message, targets: List[str]) -> bool:
-    """Le message porte sur un des numéros (ou une de leurs entrées) ou les cite."""
+    """True if the message refers to or cites any target issue (or its entries)."""
     for issue in targets:
         if dbi_lines.belongs(message.code, issue):
             return True
@@ -365,7 +364,7 @@ def concerns(message: Message, targets: List[str]) -> bool:
     return False
 
 
-# ── Contrôle complet ───────────────────────────────────────────────────────
+# ── Full check ──────────────────────────────────────────────────────────────
 
 @dataclass
 class CheckResult:
@@ -377,9 +376,8 @@ class CheckResult:
 
 
 def unknown_story_codes(blocks: List[dbi_lines.Block], new_story_prefixes: Iterable[str] = ()) -> List[str]:
-    """Codes d'histoire absents de la base Inducks : Dizni les accepte sans rien dire (il les
-    prend pour de nouvelles histoires), alors qu'un code recopié d'un site (« 1WTOPO3683 ») ou mal
-    espacé (« I PKA 42-1 » pour « I PKA  42-1 ») est une erreur."""
+    """Story codes absent from Inducks DB: Dizni accepts them silently as new stories,
+    whereas scraped/mis-spaced codes ('1WTOPO3683', 'I PKA 42-1') are errors."""
     import sqlite3
     from inducks_db import DB_PATH
     if not os.path.exists(DB_PATH):
@@ -497,7 +495,7 @@ def check_single_dbi_fast(dbi_path: Union[str, Path], country: str) -> bool:
     temp_dir = Path(tempfile.mkdtemp(prefix="dizni_fast_"))
     try:
         shutil.copy(p, temp_dir / p.name)
-        run = subprocess.run(
+        subprocess.run(
             [str(exe), "-xuc", "-f", p.name, "-y", country, "-C", str(svn) + "/", "-D", str(temp_dir) + "/"],
             capture_output=True, text=True, errors="replace"
         )
@@ -512,7 +510,7 @@ def check_single_dbi_fast(dbi_path: Union[str, Path], country: str) -> bool:
             l_str = line.strip()
             if not l_str:
                 continue
-            # Ignorer les avertissements internes des légendes globales (#653, #670, #102)
+            # Ignore internal warnings on global legends (#653, #670, #102)
             if re.search(r"#(?:653|670|102)\b", l_str):
                 continue
             if country in l_str or re.search(r"#[1234]\d\d\b", l_str):
@@ -531,20 +529,20 @@ def check_single_dbi_fast(dbi_path: Union[str, Path], country: str) -> bool:
 
 def guess_country(path: str) -> Optional[str]:
     p = Path(path)
-    # 1. Du nom de fichier si préfixe de pays : fr_JM_3880.dbi, it_TL_3701.dbi, de.dbi, it.dbi
+    # 1. From filename country prefix: fr_JM_3880.dbi, it_TL_3701.dbi, de.dbi, it.dbi
     m = re.match(r"^([a-z]{2})(?:[_.]|$)", p.name, re.I)
     if m:
         c = m.group(1).lower()
         if (svn_root() / "issues" / c).exists():
             return c
 
-    # 2. Du contenu du fichier .dbi
+    # 2. From .dbi file content
     try:
         content = p.read_text(encoding="utf-8", errors="replace")
     except Exception:
         return None
 
-    # Chercher la première ligne d'issue : ex. "TL 3701      h3..." ou "DNO 24    h1..."
+    # Find first issue header line, e.g. "TL 3701      h3..." or "DNO 24    h1..."
     for line in content.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
@@ -552,7 +550,7 @@ def guess_country(path: str) -> Optional[str]:
         parts = line.split()
         if len(parts) >= 2:
             pub_candidate = parts[0]
-            # Interroger inducks_cache.db via inducks_dbi
+            # Query inducks_cache.db via inducks_dbi
             try:
                 from inducks_dbi.db.inducks_db import InducksDb
                 conn = InducksDb()._get_conn()
@@ -572,7 +570,7 @@ def guess_country(path: str) -> Optional[str]:
                         return row[0].lower()
             except Exception:
                 pass
-            # Recherche dans issues/<country>/*.dbi
+            # Fallback: search issues/<country>/*.dbi
             issues_dir = svn_root() / "issues"
             if issues_dir.exists():
                 for country_dir in issues_dir.iterdir():

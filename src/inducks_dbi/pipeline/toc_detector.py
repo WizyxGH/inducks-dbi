@@ -55,9 +55,13 @@ TOC_KEYWORDS = {
     # English
     "CONTENTS", "TABLE OF CONTENTS", "INSIDE THIS ISSUE", "STORIES IN THIS ISSUE",
     # Spanish / Portuguese
-    "SUMARIO", "SUMÁRIO", "CONTENIDO", "ÍNDICE",
-    # Scandinavian
-    "INNEHALL", "INNEHÅLL", "INDHOLD",
+    "SUMARIO", "SUMÁRIO", "CONTENIDO", "ÍNDICE", "INDICE",
+    # Scandinavian / Finnish
+    "INNEHALL", "INNEHÅLL", "INDHOLD", "INNHOLD", "SISÄLLYS",
+    # Polish / Czech / Hungarian
+    "SPIS TRESCI", "SPIS TREŚCI", "OBSAH", "TARTALOM",
+    # Greek / Russian / Vietnamese / Indonesian
+    "ΠΕΡΙΕΧΟΜΕΝΑ", "СОДЕРЖАНИЕ", "MỤC LỤC", "MUC LUC", "DAFTAR ISI",
 }
 
 # Editorial noise & filler exclusions
@@ -73,14 +77,14 @@ EXCLUDED_KEYWORDS = [
 PAGE_PATTERN = re.compile(
     r"""
     (?:
-        # Prefix notation: P. 12, Page 12, Pag. 12, S. 12, Blz. 12
-        \b(?:P(?:AG|AC|AO|A0|A|O|RA|AGE)?\.?\s*|SEITE\s*|S\.\s*|BLZ\.?\s*)(\d{1,3})\b
+        # Prefix notation: P. 12, Page 12, Pag. 12, S. 12, Blz. 12, Str. 12, Hal. 12, etc.
+        \b(?:P(?:AG|ÁC|AC|AO|A0|A|O|RA|AGE)?\.?\s*|SEITE\s*|S\.\s*|BLZ\.?\s*|STR\.?\s*|SIVU\s*|TRANG\s*|HAL\.?\s*|ΣΕΛ\.?\s*|СТР\.?\s*)(\d{1,3})\b
         |
         # Bare number at start of line: '12 Titre...' or '12 - Titre...'
         ^(\d{1,3})\s*[-–—:.]?\s+
         |
         # Suffix notation at end of line: '... Titre - 12' or '... Titre p. 12'
-        [-–—:.]\s*(?:P(?:AG|AGE)?\.?\s*)?(\d{1,3})$
+        [-–—:.]\s*(?:P(?:AG|AGE)?\.?\s*|STR\.?\s*|S\.?\s*)?(\d{1,3})$
     )
     """,
     re.IGNORECASE | re.VERBOSE
@@ -93,7 +97,10 @@ WRITER_RE = re.compile(
     r"STORIA(?:\s+DI)?|TESTI(?:\s+DI)?|SCENEGGIATURA(?:\s+DI)?|" # IT
     r"TEXT(?:\s+VON)?|SKRIPT(?:\s+VON)?|AUTOR|"               # DE
     r"SCENARIO|TEKST|"                                         # NL
-    r"WRITTEN\s+BY|STORY\s+BY|WRITER|SCRIPT\s+BY"             # EN
+    r"WRITTEN\s+BY|STORY\s+BY|WRITER|SCRIPT\s+BY|"            # EN
+    r"GUI[ÓO]N|ROTEIRO|"                                       # ES / PT
+    r"MANUS|K[ÄA]SIKIRJOITUS|"                                 # DA/SV/NO/FI
+    r"SCENARIUSZ|ΣΕΝΑΡΙΟ"                                      # PL / EL
     r")\s*[:\-–]?\s*",
     re.IGNORECASE
 )
@@ -104,7 +111,10 @@ ARTIST_RE = re.compile(
     r"DISEGNI(?:\s+DI)?|CHINE(?:\s+DI)?|INCHIOSTRI(?:\s+DI)?|" # IT
     r"ZEICHNUNGEN(?:\s+VON)?|ZEICHNER|BILDER|"                 # DE
     r"TEKENINGEN(?:\s+VAN)?|TEKENAAR|"                         # NL
-    r"ART(?:\s+BY)?|DRAWINGS?\s+BY|PENCILS?\s+BY|ARTIST"      # EN
+    r"ART(?:\s+BY)?|DRAWINGS?\s+BY|PENCILS?\s+BY|ARTIST|"     # EN
+    r"DIBUJOS|DESENHOS|"                                       # ES / PT
+    r"TEGNINGER|TECKNINGAR|PIIRROKSET|"                        # DA/NO/SV/FI
+    r"RYSUNKI|ΣΧΕΔΙΟ"                                          # PL / EL
     r")\s*[:\-–]?\s*",
     re.IGNORECASE
 )
@@ -115,7 +125,8 @@ COLOR_RE = re.compile(
     r"COLORI(?:\s+DI)?|COLORE(?:\s+DI)?|"                     # IT
     r"FARBEN(?:\s+VON)?|KOLORIERUNG|"                         # DE
     r"KLEUREN|"                                                # NL
-    r"COLORS?(?:\s+BY)?|COLOURS?(?:\s+BY)?"                   # EN
+    r"COLORS?(?:\s+BY)?|COLOURS?(?:\s+BY)?|"                  # EN
+    r"COLORES|CORES|FARVER|F[ÄA]RG|V[ÄA]RIT|KOLORY"           # ES/PT/Scand/FI/PL
     r")\s*[:\-–]?\s*",
     re.IGNORECASE
 )
@@ -182,16 +193,18 @@ def score_toc_page(lines: List[str], page_num: int, total_pages: int) -> float:
     # 3 or more distinct forward-pointing page references is a strong indicator of a TOC
     score = len(forward_pages) * 0.25
 
-    # Check for keyword bonus in the page text
+    # Check for keyword bonus in the page text (accent-insensitive)
+    from ..accents import plain
     text_upper = " ".join(lines[:15]).upper()
-    if any(kw in text_upper for kw in TOC_KEYWORDS):
+    text_plain = plain(text_upper).upper()
+    if any(kw in text_upper or kw in text_plain for kw in TOC_KEYWORDS):
         score += 0.6
 
     return score
 
 
 def _is_hero_prefix(text: str) -> bool:
-    """Vérifie si un préfixe avant '-'/' :' est un nom de personnage connu dans Inducks."""
+    """Check if a prefix before '-' / ':' is a known character name in Inducks."""
     from .character_detector import match_character
     m, _ = match_character(text, fullmatch=True)
     return m is not None
@@ -214,15 +227,15 @@ def parse_toc_texts(page_texts: List[Tuple[int, List[str]]]) -> List[ParsedTocIt
             # Section headers (only if the line does not begin with a page reference)
             is_page_line = PAGE_PATTERN.search(line) or re.match(r"^(?:P\.\s*|PAGE\s*)?\d{1,3}\b", line, re.IGNORECASE)
             if not is_page_line:
-                if any(k in line_upper for k in ["STORIE A FUMETTI", "BANDES DESSINÉES", "LES HISTOIRES", "COMICS", "STRIPS"]):
+                if any(k in line_upper for k in ("STORIE A FUMETTI", "BANDES DESSINÉES", "BANDES DESSINEES", "LES HISTOIRES", "COMICS", "STRIPS", "HISTORIETAS", "QUADRINHOS", "KOMIKSY", "ΙΣΤΟΡΙΕΣ")):
                     current_section = "story"
                     i += 1
                     continue
-                elif any(k in line_upper for k in ["SERVIZI", "RUBRIQUE", "DOSSIER", "MAGAZINE", "ARTICLES"]):
+                if any(k in line_upper for k in ("SERVIZI", "RUBRIQUE", "DOSSIER", "MAGAZINE", "ARTICLES", "ARTÍCULOS", "ARTIGOS", "ARTYKULY", "ARTYKUŁY", "RUBRIKEN")):
                     current_section = "article"
                     i += 1
                     continue
-                elif any(k in line_upper for k in ["JEUX", "GIOCHI", "RÄTSEL", "PUZZLES"]):
+                if any(k in line_upper for k in ("JEUX", "GIOCHI", "RÄTSEL", "PUZZLES", "GAMES", "JUEGOS", "JOGOS", "SPELLETJES", "OPGAVER", "PYSSEL", "ZAGADKI")):
                     current_section = "game"
                     i += 1
                     continue
@@ -394,7 +407,7 @@ def parse_toc_texts(page_texts: List[Tuple[int, List[str]]]) -> List[ParsedTocIt
 parse_sommario_texts = parse_toc_texts
 
 
-def split_sommario_two_columns(img) -> Tuple[List[str], List[str]]:
+def split_sommario_two_columns(img, lang: Optional[str] = None) -> Tuple[List[str], List[str]]:
     """
     Splits a 2-column TOC page (e.g. Topolino) into left and right columns.
     Maintained for full backward compatibility.
@@ -403,6 +416,6 @@ def split_sommario_two_columns(img) -> Tuple[List[str], List[str]]:
     w, h = img.size
     left_crop = img.crop((0, 0, int(w * 0.44), h))
     right_crop = img.crop((int(w * 0.38), 0, w, h))
-    left_lines = run_ocr_on_pil(left_crop)
-    right_lines = run_ocr_on_pil(right_crop)
+    left_lines = run_ocr_on_pil(left_crop, lang=lang)
+    right_lines = run_ocr_on_pil(right_crop, lang=lang)
     return left_lines, right_lines

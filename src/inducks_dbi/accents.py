@@ -1,15 +1,13 @@
-"""Graphie des titres lus par OCR, d'après les titres Inducks de la même langue.
+"""Restore OCR-stripped accents and proper casing on titles using same-language Inducks titles.
 
-L'OCR perd les accents (« La tete dans les etoiles ») et les logos sont en capitales
-(« MICKEY ET LE GRENIER ENSORCELE »). Le lexique vient des titres d'inducks_entry.isv
-(des centaines de milliers, bien orthographiés) :
-- pour chaque mot, sa graphie accentuée la plus fréquente ; quand plusieurs graphies existent
-  (« déguise » / « déguisé »), celle qui suit le plus souvent le mot précédent (« bal déguisé ») ;
-- les noms propres : mots écrits avec une majuscule en milieu de titre dans la majorité des cas.
-Un mot n'est corrigé que vers une graphie qui ne diffère que par les accents et en a plus ; un
-mot inconnu reste tel quel. Le lexique est mis en cache à côté du générateur (reconstruit
-quand le dump change).
+OCR drops accents and logos are all-caps. The lexicon is built from `inducks_entry.isv`:
+- each word's most frequent accented spelling (or the spelling most often following the
+  previous word when ambiguous);
+- proper nouns: words capitalized mid-title in the majority of occurrences.
+A word is only corrected to a form differing solely by accents (with more accents); unknown
+words are left untouched. The lexicon is cached locally and rebuilt when the dump changes.
 """
+import difflib
 import gzip
 import json
 import os
@@ -17,6 +15,16 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from typing import Dict, Optional
+
+try:
+    from unidecode import unidecode as _unidecode
+except ImportError:
+    _unidecode = None
+
+try:
+    from rapidfuzz import fuzz as _rapidfuzz
+except ImportError:
+    _rapidfuzz = None
 
 from .paths import inducks_cache_dir, inducks_data_dir
 
@@ -30,12 +38,21 @@ _LEXICONS: Dict[str, dict] = {}
 
 
 def plain(word: str) -> str:
+    if _unidecode is not None:
+        return _unidecode(word or "").lower()
     w = (word or "").replace("đ", "d").replace("Đ", "d")
     return "".join(c for c in unicodedata.normalize("NFD", w) if not unicodedata.combining(c)).lower()
 
 
+def fuzzy_ratio(a: str, b: str) -> float:
+    """Similarity ratio in [0..1] between two strings (uses rapidfuzz C++ if available)."""
+    if _rapidfuzz is not None:
+        return _rapidfuzz.ratio(a, b) / 100.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
 def packed(text: str) -> str:
-    """Texte réduit à ses lettres et chiffres, sans accents ni casse (comparaisons OCR)."""
+    """Text stripped to lowercase ASCII letters and digits for OCR comparisons."""
     return re.sub(r"[^a-z0-9]", "", plain(text))
 
 
@@ -75,7 +92,7 @@ def _build(lang: str, source: str) -> dict:
 
 
 def _country_language_map() -> Dict[str, str]:
-    """Dérive pays -> langue majoritaire depuis inducks_cache.db (publications.languagecode)."""
+    """Derive country -> majority language from inducks_cache.db (publications.languagecode)."""
     global _COUNTRY_LANG_CACHE
     if _COUNTRY_LANG_CACHE is not None:
         return _COUNTRY_LANG_CACHE
@@ -97,13 +114,13 @@ def _country_language_map() -> Dict[str, str]:
 
 
 def language(country: str) -> str:
-    """Langue Inducks des titres d'un pays (fr -> fr, us -> en, dk -> da)."""
+    """Inducks title language for a country (fr -> fr, us -> en, dk -> da)."""
     c = country.lower()
     return _country_language_map().get(c, c)
 
 
 def _read_cache_gz(cache_gz: str, legacy_json: str, stamp: float, version: int = 0) -> Optional[dict]:
-    """Lit un cache .json.gz (ou migre un ancien .json) si le stamp/version correspond."""
+    """Read a .json.gz cache (or migrate a legacy .json) if stamp and version match."""
     for path, is_gz in ((cache_gz, True), (legacy_json, False)):
         if not os.path.exists(path):
             continue
@@ -143,46 +160,15 @@ def lexicon(country: str) -> dict:
             _write_cache_gz(cache, legacy_cache, {"stamp": stamp, "version": CACHE_VERSION, "lexicon": lex})
     except OSError:
         lex = {}
-    lex.setdefault("words", {}); lex.setdefault("pairs", {})
-    if lang == "vi":
-        # Curated common Vietnamese comic titles and collocations
-        lex["pairs"].update({
-            "nguoi qua": "qua",
-            "gui qua": "qua",
-            "qua may": "máy",
-            "don rac": "rác",
-            "xa rac": "rác",
-            "thung rac": "rác",
-            "thong hanh": "hành",
-            "thien duong": "đường",
-            "thien dang": "đường",
-            "thien dan": "đường",
-            "thien dung": "đường",
-            "nha tho": "thờ",
-        })
-        lex["words"].update({
-            "rac": "rác",
-            "vit": "vịt",
-            "doan": "đoàn",
-            "thien": "Thiên",
-            "duong": "đường",
-            "giay": "giấy",
-            "thong": "thông",
-            "thng": "thông",
-            "hanh": "hành",
-            "may": "máy",
-            "len": "lên",
-        })
+    lex.setdefault("words", {})
+    lex.setdefault("pairs", {})
     lex["proper_set"] = set(lex.get("proper", []))
-    if lang == "vi":
-        lex["proper_set"].add("thien")
     _LEXICONS[lang] = lex
     return lex
 
 
 def publication_titles(pub_code: str) -> list:
-    """Titres déjà indexés dans une publication (« Aide Mickey à résoudre l'énigme » pour
-    fr/JM) : une rubrique récurrente garde son titre d'un numéro à l'autre. Mis en cache."""
+    """Cached titles already indexed in a publication; recurring sections keep their title across issues."""
     source = os.path.join(inducks_data_dir(), "inducks_entry.isv")
     stem = f"titles_{pub_code.replace('/', '_')}"
     cache = os.path.join(CACHE_DIR, f"{stem}.json.gz")
@@ -220,7 +206,7 @@ def _same_case(model: str, word: str) -> str:
 
 
 def restore_accents(text: str, country: str) -> str:
-    """Rend leurs accents aux mots d'un titre (le mot précédent départage les graphies)."""
+    """Restore accents on words in a title, using the previous word to disambiguate."""
     if not text:
         return text
     lex = lexicon(country)
@@ -249,8 +235,7 @@ def restore_accents(text: str, country: str) -> str:
 
 
 def restore_title(text: str, country: str) -> str:
-    """Titre lu en capitales (logo, couverture) remis en casse de phrase, noms propres et
-    accents compris : « MICKEY ET LE GRENIER ENSORCELE » -> « Mickey et le grenier ensorcelé »."""
+    """Restore sentence case, proper nouns, and accents on an all-caps OCR title."""
     text = re.sub(r"\s+", " ", (text or "")).strip()
     letters = [c for c in text if c.isalpha()]
     if letters and sum(c.isupper() for c in letters) / len(letters) > 0.6:

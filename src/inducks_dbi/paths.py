@@ -1,4 +1,4 @@
-"""Chemins des données Inducks du générateur, lus dans la config commune (.env) ou l'environnement."""
+"""Inducks data paths for the generator, read from shared config (.env) or environment."""
 import os
 import sys
 from pathlib import Path

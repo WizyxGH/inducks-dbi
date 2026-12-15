@@ -5,7 +5,7 @@ from ..db.inducks_db import InducksDb
 
 
 def _match_hero_banner(text: str):
-    """Détecte une bannière de héros via la table Inducks `characters` (toutes langues)."""
+    """Detect a hero banner via the Inducks `characters` table (all languages)."""
     from .character_detector import match_character
     m, _ = match_character(text)
     return m
@@ -80,7 +80,7 @@ def find_entry_end_page(
         if EXCLUDED_PAGE_PATTERNS.search(chk_txt):
             return max(start_page, p_chk - 1)
 
-        # Si la page est visuellement un article/jeu/illustration hors longueur officielle attendue, l'entrée s'est finie avant
+        # If page is visually an article/game/illustration beyond expected length, the entry ended earlier
         if is_comic and get_page_bytes and (not expected_pages or (p_chk - start_page) >= expected_pages):
             try:
                 p_bytes = get_page_bytes(p_chk - 1)
@@ -126,8 +126,8 @@ def detect_story_boundaries(
 
     has_authoritative_sommario = len([it for it in sommario_items if it.item_type in ("story", "article", "game")]) >= 3
     if has_authoritative_sommario:
-        # Quand un sommaire structuré est présent, il fait foi.
-        # On n'applique pas les heuristiques textuelles floues (qui découpent les BD sur des bulles de dialogue).
+        # When a structured TOC is present, trust it and skip fuzzy text heuristics
+        # (which otherwise split stories on speech bubbles).
         all_starts = sorted(list(detected_starts))
         filtered_items: List[ParsedSommarioItem] = []
         seen_starts: Set[int] = set()
@@ -138,7 +138,7 @@ def detect_story_boundaries(
         for p in all_starts:
             if p not in seen_starts and p <= total_pages and p >= 2:
                 c_info = coded.get(p, {})
-                # Si p vient de coded sans être au sommaire, vérifier qu'il s'agit d'un code fiable reconnu
+                # If p comes from `coded` without being in TOC, verify it has a recognized code
                 if not c_info.get("story_code") and not (c_info.get("printed_code") or "").upper().startswith("IP-"):
                     continue
                 filtered_items.append(ParsedSommarioItem(item_type="story", start_page=p, title=""))
@@ -214,7 +214,7 @@ def detect_story_boundaries(
             if re.search(r"[-—–]\s*[A-Za-z]|['’](?:s|re|ve|ll|d|t)\b|\b(?:it|you|we|he|she|they|is|are|was|get|look|said|come|can|cant|dont|will|have)\b", lc, re.I):
                 continue
             if 1 <= len(lc.split()) <= 4 and not any(ch in lc for ch in ["!", "?", "\"", ";", "..."]):
-                # Ne pas prendre l'en-tête courant du magazine (ex: 'TOPOLINO' dans Topolino) pour un début d'histoire
+                # Do not mistake the running magazine header (e.g. 'TOPOLINO') for a story start
                 if lc.upper() in ("TOPOLINO", "MICKEY", "DONALD", "WALT DISNEY", "PANINI COMICS"):
                     continue
                 m = _match_hero_banner(lc)
@@ -223,26 +223,31 @@ def detect_story_boundaries(
                     break
 
     # 5. Fast splash title lookup in entry_titles
-    EXCLUDED_TITLE_WORDS = {"don", "donal", "bebek", "paman", "gober", "desi", "miki", "gufi", "zona", "djadoel", "halaman", "tamat", "koleksi", "waktu", "bagaimana", "orang-orang", "pahlawan", "selamat datang"}
+    def _find_storycode_by_head_lines(cur, lines_list: List[str]) -> Optional[str]:
+        cands = []
+        for l in lines_list[:3]:
+            cl = l.strip(" '\"-:,._")
+            if 4 <= len(cl) <= 35 and not cl.isdigit():
+                cands.append(cl)
+        if len(lines_list) >= 2:
+            cands.append(f"{lines_list[0].strip(' .')} {lines_list[1].strip(' .')}")
+        for c in cands:
+            if len(c.split()) >= 2 and len(c) >= 8:
+                row = cur.execute("SELECT storycode FROM entry_titles WHERE title LIKE ? LIMIT 1", (f"{c}%",)).fetchone()
+            else:
+                row = cur.execute("SELECT storycode FROM entry_titles WHERE LOWER(title) = LOWER(?) LIMIT 1", (c,)).fetchone()
+            if row:
+                return row[0]
+        return None
+
     if db:
         conn = db._get_conn()
         cur = conn.cursor()
         for p in range(2, total_pages + 1):
-            lines = page_lines.get(p, [])
-            cands = []
-            for l in lines[:3]:
-                cl = l.strip(" '\"-:,._")
-                if 4 <= len(cl) <= 35 and not cl.isdigit() and cl.lower() not in EXCLUDED_TITLE_WORDS:
-                    cands.append(cl)
-            if len(lines) >= 2:
-                cands.append(f"{lines[0].strip(' .')} {lines[1].strip(' .')}")
-
-            for c in cands:
-                # Utiliser la recherche préfixe indexée (ultra-rapide < 1ms)
-                row = cur.execute("SELECT storycode, title FROM entry_titles WHERE title LIKE ? LIMIT 1", (f"{c}%",)).fetchone()
-                if row:
-                    detected_starts.add(p)
-                    break
+            if p in detected_starts:
+                continue
+            if _find_storycode_by_head_lines(cur, page_lines.get(p, [])):
+                detected_starts.add(p)
 
         # 6. Forward projection of identified story lengths
         info_cache: Dict[int, Tuple[Optional[str], int]] = {}
@@ -265,21 +270,12 @@ def detect_story_boundaries(
                         res = (sc, (row[0] if row else 0))
                         info_cache[p_num] = res
                         return res
-            lines = page_lines.get(p_num, [])
-            cands = []
-            for l in lines[:3]:
-                cl = l.strip(" '\"-:,._")
-                if 4 <= len(cl) <= 35 and not cl.isdigit() and cl.lower() not in EXCLUDED_TITLE_WORDS:
-                    cands.append(cl)
-            if len(lines) >= 2:
-                cands.append(f"{lines[0].strip(' .')} {lines[1].strip(' .')}")
-            for c in cands:
-                row = cur.execute("SELECT storycode FROM entry_titles WHERE title LIKE ? LIMIT 1", (f"{c}%",)).fetchone()
-                if row:
-                    r_len = cur.execute("SELECT entirepages FROM storyversions WHERE storycode = ? LIMIT 1", (row[0],)).fetchone()
-                    res = (row[0], (r_len[0] if r_len else 0))
-                    info_cache[p_num] = res
-                    return res
+            sc = _find_storycode_by_head_lines(cur, page_lines.get(p_num, []))
+            if sc:
+                r_len = cur.execute("SELECT entirepages FROM storyversions WHERE storycode = ? LIMIT 1", (sc,)).fetchone()
+                res = (sc, (r_len[0] if r_len else 0))
+                info_cache[p_num] = res
+                return res
             info_cache[p_num] = (None, 0)
             return (None, 0)
 
