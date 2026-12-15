@@ -5,6 +5,8 @@ os.environ["PYTHONWARNINGS"] = "ignore"
 import sys
 import re
 import io
+import json
+import tempfile
 import argparse
 import warnings
 import requests
@@ -989,6 +991,108 @@ def _apply_global_disney_filter(
         log_progress(f"[i] Non indexées (filtre global hors Disney) : {', '.join(filtered_out)}")
 
 
+def _finalize_dbi_outputs(
+    *,
+    issue: DbiIssue,
+    pub_code: str,
+    issue_num: str,
+    archive_path: str,
+    output_dir: Optional[str],
+    db: InducksDb,
+    no_save: bool,
+    export_inedits: bool,
+    certified: bool = False,
+) -> Tuple[str, str]:
+    """Format .dbi/.json/(optional .fsb/.dbs), optionally save to disk, and emit copyable preview JSON."""
+    dbi_text = issue.format_dbi()
+    dumili_json = issue.to_dumili_json()
+    clean_pub = pub_code.replace("/", "_")
+    base_name = f"{clean_pub}_{issue_num}"
+
+    generated_files = [
+        {"name": f"{base_name}.dbi", "kind": "dbi", "content": dbi_text},
+        {"name": f"{base_name}.json", "kind": "json", "content": dumili_json},
+    ]
+
+    dbi_path = ""
+    json_path = ""
+
+    if no_save:
+        if export_inedits:
+            from .story_exporter import export_inedits_for_issue
+            with tempfile.TemporaryDirectory(prefix="dbi_preview_") as tmp_dir:
+                exported_inedits = export_inedits_for_issue(
+                    issue=issue,
+                    pub_code=pub_code,
+                    issue_num=issue_num,
+                    db=db,
+                    output_dir=tmp_dir,
+                    issue_date=issue.issue_date or "",
+                )
+                for exp_path, target_loc in exported_inedits.items():
+                    try:
+                        with open(exp_path, "r", encoding="utf-8") as ef:
+                            content = ef.read()
+                        generated_files.append({
+                            "name": os.path.basename(exp_path),
+                            "kind": Path(exp_path).suffix.lstrip(".") or "txt",
+                            "targetLoc": target_loc,
+                            "content": content,
+                        })
+                    except Exception:
+                        pass
+        log_progress("\n[APERÇU] Mode texte seul activé : aucun fichier enregistré sur le disque.")
+    else:
+        target_dir = output_dir or os.path.dirname(archive_path)
+        os.makedirs(target_dir, exist_ok=True)
+        dbi_path = os.path.join(target_dir, f"{base_name}.dbi")
+        json_path = os.path.join(target_dir, f"{base_name}.json")
+        with open(dbi_path, "w", encoding="utf-8") as f:
+            f.write(dbi_text)
+        with open(json_path, "w", encoding="utf-8") as f:
+            f.write(dumili_json)
+
+        prefix = "Index officiel certifié" if certified else "Fichier Inducks .dbi"
+        json_prefix = "Payload DuMILi certifié" if certified else "Payload DuMILi JSON"
+        log_progress(f"\n[SUCCÈS] {prefix} généré -> {dbi_path}")
+        log_progress(f"[SUCCÈS] {json_prefix} généré -> {json_path}")
+
+        if export_inedits:
+            from .story_exporter import export_inedits_for_issue
+            exported_inedits = export_inedits_for_issue(
+                issue=issue,
+                pub_code=pub_code,
+                issue_num=issue_num,
+                db=db,
+                output_dir=target_dir,
+                issue_date=issue.issue_date or "",
+            )
+            for exp_path, target_loc in exported_inedits.items():
+                log_progress(f"[SUCCÈS] Inédits exportés -> {exp_path} (destination Inducks : {target_loc})")
+                try:
+                    with open(exp_path, "r", encoding="utf-8") as ef:
+                        content = ef.read()
+                    generated_files.append({
+                        "name": os.path.basename(exp_path),
+                        "kind": Path(exp_path).suffix.lstrip(".") or "txt",
+                        "targetLoc": target_loc,
+                        "content": content,
+                    })
+                except Exception:
+                    pass
+
+    payload = {
+        "baseName": base_name,
+        "saved": not no_save,
+        "outputDir": "" if no_save else (output_dir or os.path.dirname(archive_path)),
+        "files": generated_files,
+    }
+    print("<<<DBI_PREVIEW_JSON>>>", flush=True)
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
+    print("<<<END_DBI_PREVIEW_JSON>>>", flush=True)
+    return dbi_path, json_path
+
+
 def generate_issue_dbi(
     archive_path: str,
     indexer_code: str = "-",
@@ -998,6 +1102,7 @@ def generate_issue_dbi(
     index_style: str = "auto",
     check: bool = True,
     auto_desc: bool = False,
+    no_save: bool = False,
 ) -> Tuple[DbiIssue, str, str]:
     """
     Main generator pipeline with live responsive progress and zero wasteful RAM decompression.
@@ -1050,23 +1155,17 @@ def generate_issue_dbi(
             else:
                 ref_issue.indexer = indexer_code
 
-        dbi_text = ref_issue.format_dbi()
-        dumili_json = ref_issue.to_dumili_json()
-        if not output_dir:
-            output_dir = os.path.dirname(archive_path)
-        os.makedirs(output_dir, exist_ok=True)
-        clean_pub = pub_code.replace("/", "_")
-        base_name = f"{clean_pub}_{issue_num}"
-        dbi_path = os.path.join(output_dir, f"{base_name}.dbi")
-        json_path = os.path.join(output_dir, f"{base_name}.json")
-
-        with open(dbi_path, "w", encoding="utf-8") as f:
-            f.write(dbi_text)
-        with open(json_path, "w", encoding="utf-8") as f:
-            f.write(dumili_json)
-
-        log_progress(f"\n[SUCCÈS] Index officiel certifié généré -> {dbi_path}")
-        log_progress(f"[SUCCÈS] Payload DuMILi certifié généré -> {json_path}")
+        dbi_path, json_path = _finalize_dbi_outputs(
+            issue=ref_issue,
+            pub_code=pub_code,
+            issue_num=issue_num,
+            archive_path=archive_path,
+            output_dir=output_dir,
+            db=db,
+            no_save=no_save,
+            export_inedits=False,
+            certified=True,
+        )
         archive.close()
         db.close()
         return ref_issue, dbi_path, json_path
@@ -2214,41 +2313,21 @@ def _finalize_and_export_issue(
         _print_audit_comparison(issue, ref_issue, pub_code, issue_num, total_pages, dim_bar, sub_bar)
 
     log_progress("[5/5] ⚙️ Formatage Bolderbast 52 colonnes & DuMILi JSON...")
-    dbi_text = issue.format_dbi()
-    dumili_json = issue.to_dumili_json()
-
-    if not output_dir:
-        output_dir = os.path.dirname(archive_path)
-
-    os.makedirs(output_dir, exist_ok=True)
-    clean_pub = pub_code.replace("/", "_")
-    base_name = f"{clean_pub}_{issue_num}"
-    dbi_path = os.path.join(output_dir, f"{base_name}.dbi")
-    json_path = os.path.join(output_dir, f"{base_name}.json")
-
-    with open(dbi_path, "w", encoding="utf-8") as f:
-        f.write(dbi_text)
-    with open(json_path, "w", encoding="utf-8") as f:
-        f.write(dumili_json)
-
-    log_progress(f"\n[SUCCÈS] Fichier Inducks .dbi généré -> {dbi_path}")
-    log_progress(f"[SUCCÈS] Payload DuMILi JSON généré -> {json_path}")
-
-    from .story_exporter import export_inedits_for_issue
-    exported_inedits = export_inedits_for_issue(
+    dbi_path, json_path = _finalize_dbi_outputs(
         issue=issue,
         pub_code=pub_code,
         issue_num=issue_num,
-        db=db,
+        archive_path=archive_path,
         output_dir=output_dir,
-        issue_date=issue.issue_date or "",
+        db=db,
+        no_save=no_save,
+        export_inedits=True,
+        certified=False,
     )
-    for exp_path, target_loc in exported_inedits.items():
-        log_progress(f"[SUCCÈS] Inédits exportés -> {exp_path} (destination Inducks : {target_loc})")
 
     archive.close()
     db.close()
-    if check:
+    if check and not no_save:
         run_dizni_check(dbi_path, pub_code.split("/")[0], full_audit=mode_audit)
     return issue, dbi_path, json_path
 
@@ -2325,6 +2404,8 @@ if __name__ == "__main__":
                         help="Skip the Dizni check of the generated index (local Inducks SVN, ~6 min)")
     parser.add_argument("--auto-desc", action="store_true", default=False,
                         help="Automatically generate Bolderbast story descriptions for unprecedented stories (default: False)")
+    parser.add_argument("--no-save", "--text-only", dest="no_save", action="store_true", default=False,
+                        help="Only generate and print copyable text/JSON without writing files next to the archive")
     args = parser.parse_args()
 
     if args.suggest_index:
@@ -2349,7 +2430,8 @@ if __name__ == "__main__":
             mode_reference=args.reference,
             index_style=args.index,
             check=not args.no_check,
-            auto_desc=args.auto_desc
+            auto_desc=args.auto_desc,
+            no_save=args.no_save,
         )
     except (ValueError, FileNotFoundError) as err:
         # Fichier non identifiable ou illisible : un message, pas une trace Python.
