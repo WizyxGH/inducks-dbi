@@ -7,6 +7,57 @@ from .ocr_engine import run_ocr_on_pil
 from ..db.inducks_db import InducksDb
 from ..accents import packed, plain
 
+_AUTHOR_STOP_RE = re.compile(
+    r"(?:\b|[-–—]\s*)(?:"
+    r"disegn[io]|dessins?|art|pencils?|zeichnungen|tegning|"
+    r"chine|inchiostr\w*|encrage|inks?|"
+    r"supervisione(?:\s+colori)?|"
+    r"color[ei]?|colours?|colors?|farben|farve|"
+    r"lettering|lettere|"
+    r"traduzione|traduction|translation|"
+    r"soggetto|sceneggiatura|(?:testi|sc[ée]nario|story|text)\s*(?:di|de|by|:)"
+    r")",
+    re.IGNORECASE,
+)
+_AUTHOR_PROV_RE = re.compile(
+    r"\s*[-–—:,]?\s*(?:"
+    r"[Il1]talie|[EÉ]tats[- ]Unis|Danemark|Pays[- ]Bas|France|Allemagne|Br[eé]sil|Su[eè]de|Norv[eè]ge|Finlande|Espagne|USA|"
+    r"Topolino|Uncle\s+Scrooge|Donald\s+Duck|Walt\s+Disney|©"
+    r")\b",
+    re.IGNORECASE,
+)
+_AUTHOR_STUDIO_RE = re.compile(r"\s*\(?(?:arancia\s*studio|gfb\s*comics|sotocolor|studio\s+\w+)\)?", re.I)
+_AUTHOR_UNCLOSED_PAREN_RE = re.compile(r"\s*\([^)]*$")
+_AUTHOR_CONTACTS_RE = re.compile(r"\b(?:contatti|contacts?)\b", re.I)
+_AUTHOR_PREFIX_RE = re.compile(r"^(?:di|de|by|:)\s*", re.I)
+_SCAN_NOISE_RE = re.compile(r"\b(?:via|scan|scans|rip|thatguy|http|\.com|forum)\b", re.I)
+_TRAD_PREFIX_RE = re.compile(r"^(?:uct[il]on|duct[il]on|tion)\s*[:\-]?\s*", re.I)
+_CREDIT_NOISE_TITLE_RE = re.compile(
+    r"\b(?:soggetto|testi|disegni|dessins|scénario|scenario|story|art|tamat|selesai|akhir|tolong|solusi|solution)\b",
+    re.I,
+)
+_PUB_PROV_CACHE: Dict[int, Optional[re.Pattern]] = {}
+
+
+def _get_pub_prov_regex(db: Optional[InducksDb]) -> Optional[re.Pattern]:
+    if not db:
+        return None
+    key = id(db)
+    if key in _PUB_PROV_CACHE:
+        return _PUB_PROV_CACHE[key]
+    pat = None
+    try:
+        rows = db._get_conn().execute(
+            "SELECT DISTINCT title FROM publications WHERE LENGTH(title) >= 6 LIMIT 400"
+        ).fetchall()
+        titles = [re.escape(r[0].strip()) for r in rows if r and r[0] and len(r[0].strip()) >= 6]
+        if titles:
+            pat = re.compile(rf"\s*[-–—:,]\s*(?:{'|'.join(titles)})\b", re.I)
+    except Exception:
+        pass
+    _PUB_PROV_CACHE[key] = pat
+    return pat
+
 
 def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str, str]:
     """Extrait le code imprimé (et éventuellement le storycode) depuis le texte OCR d'une page."""
@@ -175,37 +226,23 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
         if not raw_text:
             return ""
         # Cut at next role keyword (even if glued after '-' like 'Pelosi-DessinMattia')
-        stop_pattern = re.compile(
-            r"(?:\b|[-–—]\s*)(?:"
-            r"disegn[io]|dessins?|art|pencils?|zeichnungen|tegning|"
-            r"chine|inchiostr\w*|encrage|inks?|"
-            r"supervisione(?:\s+colori)?|"
-            r"color[ei]?|colours?|colors?|farben|farve|"
-            r"lettering|lettere|"
-            r"traduzione|traduction|translation|"
-            r"soggetto|sceneggiatura|(?:testi|sc[ée]nario|story|text)\s*(?:di|de|by|:)"
-            r")",
-            re.IGNORECASE
-        )
-        m = stop_pattern.search(raw_text)
+        m = _AUTHOR_STOP_RE.search(raw_text)
         if m:
             raw_text = raw_text[:m.start()]
-        # Cut at magazine provenance / country origin suffixes (Picsou Magazine / French style: '- Italie: Topolino...')
-        prov_pattern = re.compile(
-            r"\s*[-–—:,]?\s*(?:"
-            r"[Il1]talie|[EÉ]tats[- ]Unis|Danemark|Pays[- ]Bas|France|Allemagne|Br[eé]sil|Su[eè]de|Norv[eè]ge|Finlande|Espagne|USA|"
-            r"Topolino|Uncle\s+Scrooge|Donald\s+Duck|Walt\s+Disney|©"
-            r")\b",
-            re.IGNORECASE
-        )
-        m_prov = prov_pattern.search(raw_text)
+        # Cut at magazine provenance / country origin suffixes (ex: '- Italie: Topolino...')
+        m_prov = _AUTHOR_PROV_RE.search(raw_text)
         if m_prov:
             raw_text = raw_text[:m_prov.start()]
+        pub_prov_re = _get_pub_prov_regex(db)
+        if pub_prov_re:
+            m_pub = pub_prov_re.search(raw_text)
+            if m_pub:
+                raw_text = raw_text[:m_pub.start()]
         # Éliminer les studios et mentions parasites
-        raw_text = re.sub(r"\s*\(?(?:arancia\s*studio|gfb\s*comics|sotocolor|studio\s+\w+)\)?", "", raw_text, flags=re.I)
-        raw_text = re.sub(r"\s*\([^)]*$", "", raw_text)
-        raw_text = re.sub(r"\b(?:contatti|contacts?)\b", "", raw_text, flags=re.I)
-        raw_text = re.sub(r"^(?:di|de|by|:)\s*", "", raw_text.strip(), flags=re.I)
+        raw_text = _AUTHOR_STUDIO_RE.sub("", raw_text)
+        raw_text = _AUTHOR_UNCLOSED_PAREN_RE.sub("", raw_text)
+        raw_text = _AUTHOR_CONTACTS_RE.sub("", raw_text)
+        raw_text = _AUTHOR_PREFIX_RE.sub("", raw_text.strip())
         return raw_text.strip(" -–:,.")
 
     # Writer / Plotter
@@ -257,7 +294,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
     if m_art:
         a_raw = clean_author_field(m_art.group(1))
         # Ignore online fan-scanlator signatures (e.g. "Ito via ThatGuyWill", "scanlations", etc.)
-        if a_raw and not re.search(r"\b(?:via|scan|scans|rip|thatguy|http|\.com|forum)\b", a_raw, re.I):
+        if a_raw and not _SCAN_NOISE_RE.search(a_raw):
             a_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", a_raw) if x.strip()]
             a_codes: List[str] = []
             a_fulls: List[str] = []
@@ -282,7 +319,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
     )
     if m_col:
         c_name = clean_author_field(m_col.group(1))
-        if c_name and not re.search(r"\b(?:via|scan|scans|rip|thatguy|http|\.com|forum)\b", c_name, re.I):
+        if c_name and not _SCAN_NOISE_RE.search(c_name):
             c_res = db.resolve_person(c_name)
             result["tags"]["col"] = c_res[1] if c_res else c_name
 
@@ -332,7 +369,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                 re.search(r"[a-zà-ÿ]{2,}", line_clean)
                 and 1 <= len(line_clean.split()) <= 8
                 and not re.search(r"\d", line_clean)
-                and not re.search(r"\b(?:soggetto|testi|disegni|dessins|scénario|scenario|story|art|tamat|selesai|akhir|tolong|solusi|solution)\b", line_clean, re.I)
+                and not _CREDIT_NOISE_TITLE_RE.search(line_clean)
             )
             if is_candidate:
                 title_parts.append(line_clean)
@@ -357,7 +394,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                 and len(lc) <= 40 and not re.search(r"\d", lc)
                 and not any(ch in lc for ch in ["!", "?", ":", ";", "\"", "."])
                 and not any(len(w) > 20 for w in lc.split())
-                and not re.search(r"\b(?:soggetto|testi|disegni|dessins|scénario|scenario|story|art)\b", lc, re.I)):
+                and not _CREDIT_NOISE_TITLE_RE.search(lc)):
                 printed_title = lc
                 break
 
@@ -378,9 +415,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
             if re.search(r"\b(?:disney|walt|presents?|part\s+two|starts?|today)\b", lc, re.I):
                 continue
             if re.match(r"^[A-Za-z\s\'\-]{3,35}$", lc):
-                # Corriger collages fréquents OCR (ex: MONYETPERIANG -> MONYET PERIANG)
-                lc_clean = re.sub(r"(MONYET)(PERIANG)", r"\1 \2", lc, flags=re.I)
-                uc_cands.append(lc_clean)
+                uc_cands.append(lc)
         if uc_cands:
             cand = " ".join(uc_cands).strip()
             # Titre BD réel : concis, pas des bulles de dialogue ou phrases empilées
@@ -478,7 +513,7 @@ def extract_translator(lines: List[str]) -> Optional[str]:
         )
         if m_eu:
             raw = m_eu.group(1).strip()
-            raw = re.sub(r"^(?:uct[il]on|duct[il]on|tion)\s*[:\-]?\s*", "", raw, flags=re.I)
+            raw = _TRAD_PREFIX_RE.sub("", raw)
             raw = re.split(r"[?!;,\n]|(?:\s+[-–—]\s+)|\s+(?:©|disney|sc[ée]nario|dessins?)\b", raw, flags=re.I)[0].strip(" -–:,.")
             if 2 <= len(raw) <= 40 and "disney" not in raw.lower():
                 return raw
@@ -528,7 +563,7 @@ def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
             end = marks[n + 1].start() if n + 1 < len(marks) else len(line)
             names = line[m.end():end].strip(" -–:,.")
             if role == "trans":
-                names = re.sub(r"^(?:uct[il]on|duct[il]on|tion)\s*[:\-]?\s*", "", names, flags=re.I).strip(" -–:,.")
+                names = _TRAD_PREFIX_RE.sub("", names).strip(" -–:,.")
             if not names and n == len(marks) - 1 and idx + 1 < len(lines):
                 nxt = lines[idx + 1].strip(" -–:,.")
                 if nxt and not _ROLE.search(nxt) and len(nxt.split()) <= 5 and not re.search(r"[?!]", nxt):
@@ -538,7 +573,8 @@ def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
                 if x.strip()
                 and len(x.strip()) >= 3
                 and len(x.strip().split()) <= 5
-                and not re.search(r"[?!]|\b(?:via|scan|thatguy|forum|\.com|http|sotocolor|gfb\s*comics)\b", x, re.I)
+                and not _SCAN_NOISE_RE.search(x)
+                and not re.search(r"[?!]|\b(?:sotocolor|gfb\s*comics)\b", x, re.I)
             ]
             if cleaned_names:
                 found.setdefault(role, []).extend(cleaned_names)
@@ -548,49 +584,28 @@ def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
     return found
 
 
-_VN_HERO_ALIASES = {
-    "PHUTHUY MIM": "MIM",
-    "PHÙ THỦY MIM": "MIM",
-    "MIM": "MIM",
-    "BAC SCROOGE": "US",
-    "BÁC SCROOGE": "US",
-    "DONALD": "DD",
-    "MICKEY": "MM",
-    "SCAMP": "SC",
-}
-
-
 def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
     """Héros imprimé avec le titre (xe12) : nom de personnage en tête de page,
     parmi les premières lignes courtes."""
     from .character_detector import match_character
 
+    langs = tuple(dict.fromkeys([lang, "en"]))
     for line in lines[:12]:
         cand = line.strip(" '\"-:,")
         if not cand or re.search(r"[?!]", cand):
             continue
         if re.search(r"\b(?:walt\s*disney|disney|panini)\b", cand, re.I):
             continue
-        c_upper = cand.upper()
-        if lang in ("vi", "vn") and c_upper in _VN_HERO_ALIASES:
-            return _VN_HERO_ALIASES[c_upper]
-        if c_upper == "SCAMP":
-            return "SC"
-        if re.search(r"\b(?:wizards\s+of\s+mickey)\b", cand, re.I):
-            return "MM"
         if 1 <= len(cand.split()) <= 6:
             m_in = re.match(r"^(.+?)\s+(?:in|dans|dalam|nel|in\s+der)\s+(.+)$", cand, re.I)
-            if m_in:
-                code = db.resolve_hero(m_in.group(1).strip(" '\"-"), lang)
-                if code:
-                    return code
-            code = db.resolve_hero(cand, lang)
+            target = m_in.group(1).strip(" '\"-") if m_in else cand
+            code = next((c for l in langs if (c := db.resolve_hero(target, l))), "")
             if not code:
-                _, code = match_character(cand, langs=(lang,), db=db)
+                _, code = match_character(target, langs=langs, db=db)
             if code:
                 # Si la ligne d'en-tête du magazine donne "MM", ignorer si un autre héros Inducks suit
                 if code == "MM" and any(
-                    (c2 := match_character(l, langs=(lang,), db=db)[1]) and c2 != "MM"
+                    (c2 := match_character(l, langs=langs, db=db)[1]) and c2 != "MM"
                     for l in lines[:8]
                 ):
                     continue
