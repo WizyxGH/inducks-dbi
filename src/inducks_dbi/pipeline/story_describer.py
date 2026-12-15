@@ -117,6 +117,50 @@ EN: <english description>{local_fmt}"""
     return None
 
 
+_HEURISTIC_THEMES = (
+    (
+        (re.compile(r"\b(?:trattore|tractor)\b"), re.compile(r"\b(?:intellettuale|cervello|robot|intellig)\b")),
+        "A new intellectual tractor creates chaos on the farm for {hero}",
+        "trattore intellettuale alla fattoria",
+    ),
+    (
+        (re.compile(r"\b(?:trattore|fattoria|farm|tractor|campagna|mucca|capra)\b"),),
+        "{hero} tests a new machine on the farm",
+        "avventura alla fattoria",
+    ),
+    (
+        (re.compile(r"\b(?:utensile|trapano|drill)\b"), re.compile(r"\b(?:furto|rapina|gioiell|polizia|commissario)\b")),
+        "A jewellery robbery plan by {hero} is compromised by an abandoned tool",
+        "rapina compromessa da un utensile",
+    ),
+    (
+        (re.compile(r"\b(?:ladro|rapina|furto|gioielli|polizia|commissario|scassin)\b"),),
+        "A robbery plan involving {hero} runs into unexpected trouble",
+        "tentativo di rapina con imprevisto",
+    ),
+    (
+        (re.compile(r"\b(?:sharks|battello|fiume|corsa|gara|nave|barca|river)\b"),),
+        "{hero} and competitors take part in a riverboat race",
+        "sfida tra battelli fluviali",
+    ),
+    (
+        (re.compile(r"\b(?:macchina\s+del\s+tempo|tempo|medioevo|viaggio|antico|passato)\b"),),
+        "{hero} travels back in time",
+        "viaggio nel tempo",
+    ),
+    (
+        (re.compile(r"\b(?:fantasma|castello|streg|mostro|haunted|spettro)\b"),),
+        "{hero} investigates a mysterious occurrence in a castle",
+        "mistero in un castello",
+    ),
+    (
+        (re.compile(r"\b(?:deposito|soldi|monete|bassotti|affari|dollari)\b"),),
+        "{hero} protects the money bin against threats",
+        "difesa del deposito",
+    ),
+)
+
+
 def _heuristic_description(
     title: str,
     hero: str,
@@ -125,7 +169,6 @@ def _heuristic_description(
     lang: str = "it",
 ) -> Tuple[str, str]:
     """Autonomous offline premise extractor analyzing full story dialogue when no external LLM is available."""
-    # Normalize hero and character mentions
     hero_code = hero.strip().upper() if hero else ""
     if not hero_code and characters:
         from .character_detector import match_character
@@ -138,35 +181,15 @@ def _heuristic_description(
     hero_code = hero_code or "DD"
 
     t_lower = (title + " " + story_text).lower()
-
     action_en = ""
     action_it = ""
+    for patterns, tpl_en, tpl_it in _HEURISTIC_THEMES:
+        if all(p.search(t_lower) for p in patterns):
+            action_en = tpl_en.format(hero=hero_code)
+            action_it = tpl_it
+            break
 
-    if re.search(r"\b(?:trattore|tractor)\b", t_lower) and re.search(r"\b(?:intellettuale|cervello|robot|intellig)\b", t_lower):
-        action_en = f"A new intellectual tractor creates chaos on the farm for {hero_code}"
-        action_it = "trattore intellettuale alla fattoria"
-    elif re.search(r"\b(?:trattore|fattoria|farm|tractor|campagna|mucca|capra)\b", t_lower):
-        action_en = f"{hero_code} tests a new machine on the farm"
-        action_it = "avventura alla fattoria"
-    elif re.search(r"\b(?:utensile|trapano|drill)\b", t_lower) and re.search(r"\b(?:furto|rapina|gioiell|polizia|commissario)\b", t_lower):
-        action_en = f"A jewellery robbery plan by {hero_code} is compromised by an abandoned tool"
-        action_it = "rapina compromessa da un utensile"
-    elif re.search(r"\b(?:ladro|rapina|furto|gioielli|polizia|commissario|scassin)\b", t_lower):
-        action_en = f"A robbery plan involving {hero_code} runs into unexpected trouble"
-        action_it = "tentativo di rapina con imprevisto"
-    elif re.search(r"\b(?:sharks|battello|fiume|corsa|gara|nave|barca|river)\b", t_lower):
-        action_en = f"{hero_code} and competitors take part in a riverboat race"
-        action_it = "sfida tra battelli fluviali"
-    elif re.search(r"\b(?:macchina\s+del\s+tempo|tempo|medioevo|viaggio|antico|passato)\b", t_lower):
-        action_en = f"{hero_code} travels back in time"
-        action_it = "viaggio nel tempo"
-    elif re.search(r"\b(?:fantasma|castello|streg|mostro|haunted|spettro)\b", t_lower):
-        action_en = f"{hero_code} investigates a mysterious occurrence in a castle"
-        action_it = "mistero in un castello"
-    elif re.search(r"\b(?:deposito|soldi|monete|bassotti|affari|dollari)\b", t_lower):
-        action_en = f"{hero_code} protects the money bin against threats"
-        action_it = "difesa del deposito"
-    else:
+    if not action_en:
         other_chars = [c for c in characters[:2] if c.upper() != hero_code]
         if other_chars:
             action_en = f"{hero_code} in an adventure involving {', '.join(other_chars)}"

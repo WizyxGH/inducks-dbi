@@ -8,6 +8,91 @@ from ..db.inducks_db import InducksDb
 from ..accents import packed, plain
 
 
+def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str, str]:
+    """Extrait le code imprimé (et éventuellement le storycode) depuis le texte OCR d'une page."""
+    # A) Explicit "Code de l'histoire: D 91249", "Story code:", etc.
+    m_exp = re.search(
+        r"(?:code(?:\s+de\s+l'histoire|\s+histoire)?|story\s*code)\s*[:=\-]\s*([A-Za-z0-9\- /]+)",
+        full_text,
+        re.IGNORECASE,
+    )
+    if m_exp:
+        c_cand = m_exp.group(1).strip().split()[0]
+        if len(c_cand) >= 3:
+            return c_cand, ""
+
+    # B) Italian printed code: IP-3407-1, 1P-3407-01
+    m_code = re.search(r"\b([I1]P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
+    if m_code:
+        p_code = m_code.group(1).upper().replace("_", "-").replace(" ", "-")
+        if p_code.startswith("1P"):
+            p_code = "IP" + p_code[2:]
+        m_suf = re.match(r"^(IP-\d+-)(.+)$", p_code)
+        if m_suf:
+            suffix_map = {"Y": "4", "I": "1", "O": "0"}
+            p_code = m_suf.group(1) + suffix_map.get(m_suf.group(2), m_suf.group(2))
+        return p_code, ""
+
+    # C) Egmont / Sanoma yearly codes: D2024-125, D 2024-125, H 2025-073
+    m_y = re.search(r"\b([A-Z]{1,2})[-_ ]?((?:19|20)\d{2})[-_ ](\d{2,3})\b", full_text)
+    if m_y:
+        return f"{m_y.group(1)} {m_y.group(2)}-{m_y.group(3)}", ""
+
+    # C1b) Egmont sub-agency codes: D/SAN 2016-003, D/G 2015-001
+    m_ds = re.search(r"\b(D/[A-Z]{1,5})\s*(\d{4}-\d{2,4})\b", full_text, re.IGNORECASE)
+    if m_ds:
+        cand_ds = f"{m_ds.group(1).upper()} {m_ds.group(2)}"
+        sc_ds = db.find_story_by_printed_code(cand_ds) if db else ""
+        return cand_ds, sc_ds or ""
+
+    # C1c) Short Italian reprint code: I-536-B -> I TL  536-B
+    m_it_short = re.search(r"\bI[- ](\d{2,4})[- ]([A-Z0-9]{1,3})\b", full_text)
+    if m_it_short and db:
+        cand_it = f"I TL {m_it_short.group(1).rjust(4)}-{m_it_short.group(2)}"
+        if db._get_conn().execute("SELECT 1 FROM stories WHERE storycode = ?", (cand_it,)).fetchone():
+            return m_it_short.group(0), cand_it
+
+    # C2) Egmont code: D 2010-115, D 91249, D-11221
+    m_d = re.search(r"\b(D[-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", full_text, re.IGNORECASE)
+    if m_d:
+        return re.sub(r"^D[-_ ]?", "D ", m_d.group(1).upper().replace("_", "-").replace("/", "-")), ""
+
+    m_d0 = re.search(r"\b([0O][-_ ]\d{4,5}(?:[-_/ ]\d+)?)\b", full_text)
+    if m_d0 and db:
+        cand_val = "D " + m_d0.group(1)[1:].strip("-_ ")
+        if db.find_story_by_printed_code(cand_val):
+            return cand_val, ""
+
+    # D) American / Western code: W US 292, W-BB24, W-WDC 409
+    m_us = re.search(r"\b(W\s+[A-Z]{2,4}\s+\d+[\-A-Za-z0-9]*)\b", full_text)
+    if m_us:
+        return m_us.group(1), ""
+    m_w = re.search(r"\b(W[-_ /][A-Za-z0-9]{1,5}(?:[-_/ ]\d+)?)\b", full_text)
+    if m_w:
+        cand = m_w.group(1).strip()
+        if any(c.isdigit() for c in cand) or any(k in cand.upper() for k in ("MM", "BB", "ARIS", "ARH", "BH", "US", "WDC", "DD", "OS", "IIO")):
+            return cand, ""
+
+    # E) Dutch code: H 91234, H96138
+    m_h = re.search(r"\b(H[-_ ]?\d{4,5})\b", full_text)
+    if m_h:
+        return re.sub(r"^H[-_ ]?", "H ", m_h.group(1)), ""
+
+    # F) House production codes ('FJM16022D', 'F PM 1234', etc.)
+    m_f_known = re.search(r"\b(F)[-_ ]?(JM|PM|MM|SP|DM)[-_ ]?(\d{4,5}[A-Z]?)\b", full_text)
+    if m_f_known:
+        cand_f = f"{m_f_known.group(1)} {m_f_known.group(2)} {m_f_known.group(3)}"
+        sc_f = (db.find_story_by_printed_code(cand_f) or db.find_story_by_printed_code(m_f_known.group(0))) if db else ""
+        return m_f_known.group(0), sc_f or ""
+
+    if db:
+        for m_f in re.finditer(r"\b([A-Z])[-_ ]?([A-Z]{2,4})[-_ ](\d{3,5})(?:[-_ ]?[A-Z])?\b", full_text):
+            if db.find_story_by_printed_code(m_f.group(0)):
+                return m_f.group(0), ""
+
+    return "", ""
+
+
 def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                         lines: Optional[List[str]] = None) -> Dict[str, any]:
     """
@@ -38,106 +123,12 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
         "tags": {}
     }
 
-    # 2. Extract printed code across all international conventions:
-    # A) Explicit "Code de l'histoire: D 91249", "Story code:", etc.
-    m_exp = re.search(r"(?:code(?:\s+de\s+l'histoire|\s+histoire)?|story\s*code)\s*[:=\-]\s*([A-Za-z0-9\- /]+)", full_text, re.IGNORECASE)
-    if m_exp:
-        c_cand = m_exp.group(1).strip().split()[0]
-        if len(c_cand) >= 3:
-            result["printed_code"] = c_cand
-
-    # B) Italian Topolino code: IP-3407-1, 1P-3407-01
-    if not result["printed_code"]:
-        m_code = re.search(r"\b([I1]P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
-        if m_code:
-            p_code = m_code.group(1).upper().replace("_", "-").replace(" ", "-")
-            if p_code.startswith("1P"):
-                p_code = "IP" + p_code[2:]
-            # Normalize common OCR confusions on Italian code suffixes (digits read as letters)
-            m_suf = re.match(r"^(IP-\d+-)(.+)$", p_code)
-            if m_suf:
-                prefix_c, suffix_c = m_suf.group(1), m_suf.group(2)
-                if suffix_c == "Y":
-                    suffix_c = "4"
-                elif suffix_c == "I":
-                    suffix_c = "1"
-                elif suffix_c == "O":
-                    suffix_c = "0"
-                p_code = prefix_c + suffix_c
-            result["printed_code"] = p_code
-
-    # C) Egmont / Sanoma yearly codes: D2024-125, D 2024-125, H 2025-073
-    if not result["printed_code"]:
-        m_y = re.search(r"\b([A-Z]{1,2})[-_ ]?((?:19|20)\d{2})[-_ ](\d{2,3})\b", full_text)
-        if m_y:
-            result["printed_code"] = f"{m_y.group(1)} {m_y.group(2)}-{m_y.group(3)}"
-
-    # C1b) Egmont sub-agency codes: D/SAN 2016-003, D/SAN2016-003, D/G 2015-001
-    if not result["printed_code"]:
-        m_ds = re.search(r"\b(D/[A-Z]{1,5})\s*(\d{4}-\d{2,4})\b", full_text, re.IGNORECASE)
-        if m_ds:
-            cand_ds = f"{m_ds.group(1).upper()} {m_ds.group(2)}"
-            result["printed_code"] = cand_ds
-            if db and db.find_story_by_printed_code(cand_ds):
-                result["story_code"] = db.find_story_by_printed_code(cand_ds)
-
-    # C1c) Short Italian Topolino reprint code: I-536-B -> I TL  536-B
-    if not result["printed_code"]:
-        m_it_short = re.search(r"\bI[- ](\d{2,4})[- ]([A-Z0-9]{1,3})\b", full_text)
-        if m_it_short:
-            cand_it = f"I TL {m_it_short.group(1).rjust(4)}-{m_it_short.group(2)}"
-            if db and db._get_conn().execute("SELECT 1 FROM stories WHERE storycode = ?", (cand_it,)).fetchone():
-                result["story_code"] = cand_it
-                result["printed_code"] = m_it_short.group(0)
-
-    # C2) Egmont code: D 2010-115, D 91249, D-11221, D 91308, D96413
-    if not result["printed_code"]:
-        m_d = re.search(r"\b(D[-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", full_text, re.IGNORECASE)
-        if m_d:
-            val = re.sub(r"^D[-_ ]?", "D ", m_d.group(1).upper().replace("_", "-").replace("/", "-"))
-            result["printed_code"] = val
-        else:
-            # Only consider 0/O if there is a clear dash/space separator and Inducks DB validation
-            m_d0 = re.search(r"\b([0O][-_ ]\d{4,5}(?:[-_/ ]\d+)?)\b", full_text)
-            if m_d0:
-                cand_val = "D " + m_d0.group(1)[1:].strip("-_ ")
-                if db and db.find_story_by_printed_code(cand_val):
-                    result["printed_code"] = cand_val
-
-    # D) American / Western code: W US 292, W WDC 100, W OS 386
-    if not result["printed_code"]:
-        m_us = re.search(r"\b(W\s+[A-Z]{2,4}\s+\d+[\-A-Za-z0-9]*)\b", full_text)
-        if m_us:
-            result["printed_code"] = m_us.group(1)
-        else:
-            # Western codes with dash or slash: W-BB24, W-MM110, W-WDC 409
-            m_w = re.search(r"\b(W[-_ /][A-Za-z0-9]{1,5}(?:[-_/ ]\d+)?)\b", full_text)
-            if m_w:
-                cand = m_w.group(1).strip()
-                if any(c.isdigit() for c in cand) or any(k in cand.upper() for k in ["MM", "BB", "ARIS", "ARH", "BH", "US", "WDC", "DD", "OS", "IIO"]):
-                    result["printed_code"] = cand
-
-    # E) Dutch code: H 91234, H96138
-    if not result["printed_code"]:
-        m_h = re.search(r"\b(H[-_ ]?\d{4,5})\b", full_text)
-        if m_h:
-            result["printed_code"] = re.sub(r"^H[-_ ]?", "H ", m_h.group(1))
-
-    # F) House production codes ('FJM16022D', 'FJM-2005-D', 'F PM 1234'):
-    # Known French Disney house prefixes (FJM/FPM/FMM/FSP/FDM) are kept even if not yet in Inducks.
-    if not result["printed_code"]:
-        m_f_known = re.search(r"\b(F)[-_ ]?(JM|PM|MM|SP|DM)[-_ ]?(\d{4,5}[A-Z]?)\b", full_text)
-        if m_f_known:
-            result["printed_code"] = m_f_known.group(0)
-            cand_f = f"{m_f_known.group(1)} {m_f_known.group(2)} {m_f_known.group(3)}"
-            sc_f = db.find_story_by_printed_code(cand_f) or db.find_story_by_printed_code(m_f_known.group(0))
-            if sc_f:
-                result["story_code"] = sc_f
-        if not result["printed_code"]:
-            for m_f in re.finditer(r"\b([A-Z])[-_ ]?([A-Z]{2,4})[-_ ](\d{3,5})(?:[-_ ]?[A-Z])?\b", full_text):
-                if db.find_story_by_printed_code(m_f.group(0)):
-                    result["printed_code"] = m_f.group(0)
-                    break
+    # 2. Extract printed code across all international conventions
+    pc, sc = _extract_printed_code(full_text, db)
+    if pc:
+        result["printed_code"] = pc
+    if sc:
+        result["story_code"] = sc
 
     # G) Vertical printed codes in margins (e.g. Egmont codes along spine gutter)
     # Vérifié prioritairement sur les débuts potentiels d'histoires
@@ -557,19 +548,23 @@ def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
     return found
 
 
+_VN_HERO_ALIASES = {
+    "PHUTHUY MIM": "MIM",
+    "PHÙ THỦY MIM": "MIM",
+    "MIM": "MIM",
+    "BAC SCROOGE": "US",
+    "BÁC SCROOGE": "US",
+    "DONALD": "DD",
+    "MICKEY": "MM",
+    "SCAMP": "SC",
+}
+
+
 def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
     """Héros imprimé avec le titre (xe12) : nom de personnage en tête de page,
     parmi les premières lignes courtes."""
-    vn_hero_aliases = {
-        "PHUTHUY MIM": "MIM",
-        "PHÙ THỦY MIM": "MIM",
-        "MIM": "MIM",
-        "BAC SCROOGE": "US",
-        "BÁC SCROOGE": "US",
-        "DONALD": "DD",
-        "MICKEY": "MM",
-        "SCAMP": "SC",
-    }
+    from .character_detector import match_character
+
     for line in lines[:12]:
         cand = line.strip(" '\"-:,")
         if not cand or re.search(r"[?!]", cand):
@@ -577,33 +572,27 @@ def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
         if re.search(r"\b(?:walt\s*disney|disney|panini)\b", cand, re.I):
             continue
         c_upper = cand.upper()
-        if lang in ("vi", "vn") and c_upper in vn_hero_aliases:
-            return vn_hero_aliases[c_upper]
+        if lang in ("vi", "vn") and c_upper in _VN_HERO_ALIASES:
+            return _VN_HERO_ALIASES[c_upper]
         if c_upper == "SCAMP":
             return "SC"
         if re.search(r"\b(?:wizards\s+of\s+mickey)\b", cand, re.I):
             return "MM"
-        if re.search(r"\b(?:paperenea|paperino|paperinik)\b", cand, re.I):
-            return "DD"
-        if re.search(r"\b(?:paperoga)\b", cand, re.I):
-            return "FE"
-        if re.search(r"\b(?:zio\s+paperone|p\.?\s*d\.?\s*p\.?|paperon\s+de'?\s*paperoni)\b", cand, re.I):
-            return "US"
-        if re.search(r"\b(?:ciccio)\b", cand, re.I):
-            return "GU"
-        if re.search(r"\b(?:[gc]ambadilegno)\b", cand, re.I):
-            return "PE"
         if 1 <= len(cand.split()) <= 6:
-            # Check for pattern "HERO in TITLE" e.g. "The Aristokittens in Surprise Party"
             m_in = re.match(r"^(.+?)\s+(?:in|dans|dalam|nel|in\s+der)\s+(.+)$", cand, re.I)
             if m_in:
                 code = db.resolve_hero(m_in.group(1).strip(" '\"-"), lang)
                 if code:
                     return code
             code = db.resolve_hero(cand, lang)
+            if not code:
+                _, code = match_character(cand, langs=(lang,), db=db)
             if code:
-                # Si c'est "TOPOLINO" mais qu'une ligne suivante mentionne un autre personnage comme PAPEROGA, PAPERINO, etc.
-                if code == "MM" and any(re.search(r"\b(?:paperoga|paperino|paperon|p\.?\s*d\.?\s*p\.?|ciccio|[gc]ambadilegno|pippo|paperinik)\b", l, re.I) for l in lines[:8]):
+                # Si la ligne d'en-tête du magazine donne "MM", ignorer si un autre héros Inducks suit
+                if code == "MM" and any(
+                    (c2 := match_character(l, langs=(lang,), db=db)[1]) and c2 != "MM"
+                    for l in lines[:8]
+                ):
                     continue
                 return code
     return ""

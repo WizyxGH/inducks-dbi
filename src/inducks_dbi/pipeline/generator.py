@@ -609,6 +609,36 @@ _GENERIC_SECTION_TITLE = re.compile(
 )
 
 
+def _match_entry_with_reference(
+    ref_issue: Optional[DbiIssue],
+    resolved_storycode: str,
+    final_title: str,
+    is_reprint: bool,
+) -> Tuple[str, str, bool]:
+    """Rapproche une histoire détectée avec l'index de référence Inducks."""
+    if not ref_issue:
+        return resolved_storycode, final_title, False
+    for ref_e in ref_issue.entries:
+        if not ref_e.story_code:
+            continue
+        if resolved_storycode and ref_e.story_code == resolved_storycode:
+            return resolved_storycode, (ref_e.title or final_title), True
+        if (
+            resolved_storycode
+            and resolved_storycode.endswith("P")
+            and ref_e.story_code.endswith("P")
+            and ref_e.story_code.split("-")[0].strip() == resolved_storycode.split("-")[0].strip()
+        ):
+            return ref_e.story_code, (ref_e.title or final_title), True
+        if ref_e.title and final_title:
+            ref_t_plain = plain(ref_e.title).strip().lower()
+            fin_t_plain = plain(final_title).strip().lower()
+            if ref_t_plain and (ref_t_plain == fin_t_plain or ref_t_plain in fin_t_plain or fin_t_plain in ref_t_plain):
+                sc = ref_e.story_code if (not resolved_storycode or is_reprint) else resolved_storycode
+                return sc, ref_e.title, True
+    return resolved_storycode, final_title, False
+
+
 def generate_issue_dbi(
     archive_path: str,
     indexer_code: str = "-",
@@ -1274,36 +1304,9 @@ def generate_issue_dbi(
         if is_comic_story:
 
             # Rapprochement avec la référence officielle Inducks si elle contient cette histoire
-            matched_by_ref = False
-            if ref_issue:
-                top_text_head = " ".join(page_lines.get(start_p, [])[:15]).lower()
-                for ref_e in ref_issue.entries:
-                    if not ref_e.story_code:
-                        continue
-                    # 1. Correspondance exacte du code d'histoire (ex: "I TL 3704-1" == "I TL 3704-1")
-                    if resolved_storycode and ref_e.story_code == resolved_storycode:
-                        if ref_e.title:
-                            final_title = ref_e.title
-                        matched_by_ref = True
-                        break
-                    # 2. Séries à épisodes / multi-parties (ex: "I TL 3701-1P" pour Terravento)
-                    if (resolved_storycode and resolved_storycode.endswith("P") and ref_e.story_code.endswith("P")
-                            and ref_e.story_code.split("-")[0].strip() == resolved_storycode.split("-")[0].strip()):
-                        resolved_storycode = ref_e.story_code
-                        if ref_e.title:
-                            final_title = ref_e.title
-                        matched_by_ref = True
-                        break
-                    # 3. Correspondance par titre exact
-                    if ref_e.title and final_title:
-                        ref_t_plain = plain(ref_e.title).strip().lower()
-                        fin_t_plain = plain(final_title).strip().lower()
-                        if ref_t_plain and (ref_t_plain == fin_t_plain or ref_t_plain in fin_t_plain or fin_t_plain in ref_t_plain):
-                            if not resolved_storycode or is_reprint:
-                                resolved_storycode = ref_e.story_code
-                            final_title = ref_e.title
-                            matched_by_ref = True
-                            break
+            resolved_storycode, final_title, matched_by_ref = _match_entry_with_reference(
+                ref_issue, resolved_storycode, final_title, is_reprint
+            )
 
             # printedcode (xe22) : seulement s'il diffère du code Inducks (ex: IP- au lieu de I TL, espace en moins)
             # ou si l'histoire n'a pas pu être résolue sur Inducks.
