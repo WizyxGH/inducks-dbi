@@ -8,7 +8,7 @@ When an issue introduces new stories that have never been indexed in Inducks:
 """
 import os
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional
 from inducks_dbi.stories import format_fsb_story, format_dbs_story
 from ..models import DbiEntry, DbiIssue
 

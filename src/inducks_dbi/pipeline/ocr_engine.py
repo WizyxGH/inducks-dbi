@@ -259,7 +259,8 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
     (défaut 2 pour limiter l'empreinte RAM Windows ; recyclés régulièrement) et mis en cache par archive.
     `on_page(fait, total)` suit l'avancement. Sauvegarde incrémentale et repli séquentiel anti-crash."""
     lang = lang or _DEFAULT_OCR_LANG
-    import hashlib, json
+    import hashlib
+    import json
     from concurrent.futures import ProcessPoolExecutor, as_completed
     from concurrent.futures.process import BrokenProcessPool
     from src.core.config import config

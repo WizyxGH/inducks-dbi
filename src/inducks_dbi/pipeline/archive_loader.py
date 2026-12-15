@@ -4,7 +4,7 @@ import io
 import sys
 import zipfile
 from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 # rarfile branché sur l'UnRAR de la config (sans quoi il cherche « unrar » dans le PATH et
@@ -103,7 +103,6 @@ class LazyArchive:
     def get_page_image(self, page_index: int):
         """Retourne un objet PIL.Image pour la page demandée."""
         from PIL import Image
-        import io
         b = self.get_page_bytes(page_index)
         return Image.open(io.BytesIO(b)) if b else None
 

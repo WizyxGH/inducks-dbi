@@ -144,7 +144,6 @@ class InducksDb:
             return res
 
         # 3. Unaccented full name match
-        from ..accents import plain
         plain_clean = plain(clean_name).lower()
         parts = [p.replace(".", "").strip() for p in clean_name.split() if p.strip()]
 
@@ -481,7 +480,6 @@ class InducksDb:
         origin publication hints (e.g. 'Topolino 536', 'Uncle Scrooge 22'),
         and spaceless/fuzzy title comparison.
         """
-        from ..accents import plain
         import difflib
 
         conn = self._get_conn()
@@ -750,7 +748,7 @@ class InducksDb:
                 return res[0]
 
         # 4. Egmont / Danish code normalization: 'D2010115' -> 'd2010-115'
-        if norm.startswith("d") and not "-" in norm:
+        if norm.startswith("d") and "-" not in norm:
             # Maybe 'd' followed by year: 'd2010115'
             m = re.match(r"^d(\d{4})(\d+)$", norm)
             if m:
@@ -811,7 +809,7 @@ class InducksDb:
                     best_sc = max(candidates, key=lambda c: difflib.SequenceMatcher(None, (c[1] or '').lower(), title.lower()).ratio())[0]
                     return self.get_story_details(best_sc, target_pages=target_pages)
                 return self.get_story_details(candidates[0][0], target_pages=target_pages)
-        
+
         details = {
             "storycode": storycode,
             "pages": 0,
@@ -901,7 +899,7 @@ class InducksDb:
         """
         conn = self._get_conn()
         cur = conn.cursor()
-        
+
         # Check by code
         cur.execute("SELECT publicationcode, countrycode, title FROM publications WHERE publicationcode = ?", (pub_code,))
         res = cur.fetchone()
@@ -989,7 +987,6 @@ class InducksDb:
         ET LOULOU »), d'après ses noms Inducks dans la langue du numéro : nom identique, ou nom
         dont il reprend tous les mots substantifs (« Mickey » pour « Mickey Mouse »). Parmi plusieurs
         personnages, celui qui est le plus souvent héros d'histoire. Vide si rien ne correspond."""
-        from ..accents import plain
         STOPWORDS = {
             "walt", "disney", "waltdisney", "panini", "comics", "presente", "presents",
             "una", "un", "uno", "il", "lo", "la", "i", "gli", "le", "di", "da", "del", "della",

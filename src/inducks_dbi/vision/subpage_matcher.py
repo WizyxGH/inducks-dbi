@@ -11,9 +11,7 @@ Enables automatic detection of subpage illustrations, finding their Inducks stor
 
 import os
 import re
-import io
 import urllib.request
-from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Any
 import numpy as np
 import cv2

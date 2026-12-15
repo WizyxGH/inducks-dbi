@@ -1,11 +1,10 @@
 import re
 from typing import Dict, Optional, Tuple, List
 from PIL import Image
-import numpy as np
 
 from .ocr_engine import run_ocr_on_pil
 from ..db.inducks_db import InducksDb
-from ..accents import packed, plain
+from ..accents import packed
 
 _AUTHOR_STOP_RE = re.compile(
     r"(?:\b|[-–—]\s*)(?:"
@@ -386,7 +385,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                 break
         printed_title = " ".join(title_parts).strip()
     # Titre BD réel : max ~42 caractères, max ~6 mots, pas de mots géants issus de bulles collées
-    if (len(printed_title) > 42 or len(printed_title.split()) > 6 
+    if (len(printed_title) > 42 or len(printed_title.split()) > 6
         or any(len(w) > 20 for w in printed_title.split())
         or any(ch in printed_title for ch in ["!", "?", ":", ";", "\"", "."])):
         printed_title = ""

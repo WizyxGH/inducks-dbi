@@ -1,5 +1,5 @@
 import re
-from typing import Dict, List, Optional
+from typing import Dict
 from .ocr_engine import ocr_bottom_margin
 
 

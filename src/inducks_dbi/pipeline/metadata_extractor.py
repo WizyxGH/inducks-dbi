@@ -3,7 +3,6 @@ import os
 import re
 import unicodedata
 from typing import Optional, Tuple, List, Dict
-from PIL import Image
 
 
 def _strip_accents(text: str) -> str:
@@ -81,7 +80,6 @@ def extract_date_from_path(path: str) -> Optional[str]:
     """
     if not path:
         return None
-    import os
     fn = os.path.basename(path)
     parent = os.path.basename(os.path.dirname(path))
     for s in [fn, parent]:
@@ -155,6 +153,22 @@ def extract_date_from_text(text: str, filter_promo: bool = True) -> Optional[str
     m_copy = re.search(r"(?:©|\(c\)|copyright)\s*((?:19|20)\d{2})\b", text, re.IGNORECASE)
     if m_copy and not is_promo_date(m_copy.start()):
         return m_copy.group(1)
+
+    # 5. Repli multilingue via dateparser (200+ langues) si installé
+    try:
+        from dateparser.search import search_dates
+        found = search_dates(
+            text,
+            settings={"REQUIRE_PARTS": ["year", "month"], "PREFER_DAY_OF_MONTH": "first"},
+        )
+        for matched_str, dt in found or []:
+            idx = text.find(matched_str)
+            if idx >= 0 and is_promo_date(idx):
+                continue
+            if 1930 <= dt.year <= 2035:
+                return dt.strftime("%Y-%m-%d")
+    except Exception:
+        pass
 
     return None
 
@@ -261,6 +275,17 @@ def _match_explicit_currency(text: str, country: str, default_curr: str) -> Opti
     m_ff = _RE_FRANC.search(text)
     if m_ff and country in ("fr", "be", ""):
         return f"{m_ff.group(1)} F"
+
+    # Repli multidevises via price-parser si installé
+    try:
+        from price_parser import Price
+        parsed = Price.fromstring(text)
+        if parsed.amount is not None and parsed.currency and 0.10 <= float(parsed.amount) <= 250.0:
+            curr = _extract_currency_token(parsed.currency) or parsed.currency
+            val = f"{float(parsed.amount):.2f}"
+            return f"{curr}{val}" if curr in ("$", "£") else f"{curr} {val}"
+    except Exception:
+        pass
 
     return None
 

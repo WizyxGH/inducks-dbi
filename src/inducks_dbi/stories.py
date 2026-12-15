@@ -2,7 +2,6 @@
 - FSB format (xh7125_FsbReader): used for Italian (I-coded) story files in stories/fsb/
 - DBS format (xh7121_DBSReader): used for international story databases in stories/*.dbs
 """
-import re
 from typing import Dict, List, Optional, Union
 
 

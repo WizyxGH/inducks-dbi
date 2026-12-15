@@ -1,6 +1,7 @@
 import json
+import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 
 @dataclass
@@ -163,7 +164,7 @@ class DbiIssue:
         """Renders the complete Inducks .dbi text."""
         pub = self.publication_code.split("/")[-1].strip()
         hcode = self.header_issue_code()
-        
+
         lines = []
 
         # Ligne h2 (nouvelle publication ou sous-série)

@@ -31,7 +31,7 @@ from ..accents import restore_title, language, publication_titles, plain
 from ..db.reference_loader import parse_reference_issue
 from .archive_loader import LazyArchive  # (ajoute aussi la racine du projet au chemin d'import)
 from .metadata_extractor import search_metadata_across_pages
-from .story_segmenter import detect_story_boundaries, find_entry_end_page
+from .story_segmenter import EXCLUDED_PAGE_PATTERNS, detect_story_boundaries, find_entry_end_page
 from ..vision.layout_engine import determine_story_layout
 from .disney_filter import (
     is_disney_content,
@@ -1305,7 +1305,7 @@ def generate_issue_dbi(
 
             # Rapprochement avec la référence officielle Inducks si elle contient cette histoire
             resolved_storycode, final_title, matched_by_ref = _match_entry_with_reference(
-                ref_issue, resolved_storycode, final_title, is_reprint
+                ref_issue, resolved_storycode, final_title, False
             )
 
             # printedcode (xe22) : seulement s'il diffère du code Inducks (ex: IP- au lieu de I TL, espace en moins)
@@ -1583,7 +1583,7 @@ def generate_issue_dbi(
                 end_p = min(total_pages, start_p + item_pages - 1)
                 d_en, d_local = generate_story_description(
                     title=final_title,
-                    hero=entry_hero if 'entry_hero' in locals() else "",
+                    hero=(details.get("hero") if "details" in locals() and details else "") or (page_hero if "page_hero" in locals() else ""),
                     characters=sorted(cand_heroes or []),
                     page_lines=page_lines,
                     start_page=start_p,

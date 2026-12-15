@@ -36,7 +36,6 @@ from inducks_dbi.lines import page_suffix
 
 # Réutilisation des chemins et configuration
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from ..paths import inducks_issues_dir, inducks_data_dir  # noqa: E402
 try:
     sys.path.insert(0, str(Path.cwd()))
     from src.core.config import config  # noqa: E402
@@ -252,7 +251,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
                 if len(detected_diffs) >= max_samples:
                     break
 
-        sys.stdout.write(f"\r                                                                                \r")
+        sys.stdout.write("\r                                                                                \r")
         sys.stdout.flush()
 
         if len(detected_diffs) >= 1:
@@ -278,7 +277,7 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
     try:
         from ..pipeline.archive_loader import LazyArchive
         from ..pipeline.toc_detector import score_toc_page, parse_toc_texts, split_sommario_two_columns
-        from ..pipeline.ocr_engine import extract_page_text, extract_header_text
+        from ..pipeline.ocr_engine import extract_page_text
 
         archive = LazyArchive(str(archive_path))
         total_p = archive.total_pages
@@ -294,7 +293,7 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
                 if p > 8 and p not in candidate_pages:
                     candidate_pages.append(p)
 
-        say(f"  🔍 Recherche rapide du sommaire dans le scan...", "cyan")
+        say("  🔍 Recherche rapide du sommaire dans le scan...", "cyan")
 
         for idx, p_num in enumerate(candidate_pages):
             sys.stdout.write(f"\r     ⏳ [OCR] Contrôle page {p_num}/{total_p}... ")
@@ -320,7 +319,7 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
                 # Dès qu'un sommaire a été identifié et extrait, on s'arrête
                 break
 
-        sys.stdout.write(f"\r                                                                                \r")
+        sys.stdout.write("\r                                                                                \r")
         sys.stdout.flush()
 
         if sommario_texts:

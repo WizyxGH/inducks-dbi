@@ -102,7 +102,7 @@ def build_cache(source_dir: str = None):
 
     print("[2/5] Indexing characters & localized names...")
     cur.execute("CREATE TABLE characters (charactercode TEXT, lang TEXT, charactername TEXT, PRIMARY KEY(charactercode, lang, charactername))")
-    
+
     # Official base character names
     char_path = os.path.join(SOURCE_DIR, "inducks_character.isv")
     if os.path.exists(char_path):
