@@ -159,12 +159,42 @@ def extract_date_from_text(text: str, filter_promo: bool = True) -> Optional[str
     return None
 
 
+_PRICE_TOKEN_RE = re.compile(r"(R\$|€|£|\$|đ|[A-Za-z]{2,4})")
+_RE_UK_PENCE = re.compile(r"\b([0-9]{1,2})\s*p\b", re.IGNORECASE)
+_RE_IDR = re.compile(r"\b(?:rp\.?|idr)\s*([0-9]{1,3}(?:[.,][0-9]{3})*|[0-9]{4,6})\b", re.IGNORECASE)
+_RE_VND = re.compile(r"(?:gi[aá]\s*:?\s*)?([0-9]{1,3}(?:\.[0-9]{3})+|[0-9]{4,6})\s*(?:đ|vnd|d)\b", re.IGNORECASE)
+_RE_EUR = re.compile(r"(?:€|eur)\s*([0-9]{1,3}[.,][0-9]{2})\b|\b([0-9]{1,3}[.,][0-9]{2})\s*(?:€|eur)", re.IGNORECASE)
+_RE_GBP = re.compile(r"£\s*([0-9]+[.,]?[0-9]*)")
+_RE_USD = re.compile(r"\$\s*([0-9]+[.,][0-9]{2})")
+_RE_KR = re.compile(r"([0-9]+[.,]?[0-9]*)\s*(?:kr|sek|dkk|nok)\b", re.IGNORECASE)
+_RE_LIRE = re.compile(r"([0-9]{2,6})\s*(?:l\.|lit|lire)\b", re.IGNORECASE)
+_RE_FRANC = re.compile(r"([0-9]+[.,]?[0-9]*)\s*(?:f|ff|frs|francs)\b", re.IGNORECASE)
+_RE_BARE_PRICE = re.compile(r"(?<![#\d])([0-9]{1,3}[.,][0-9]{2})\b")
+
+
+def _extract_currency_token(price_str: str) -> str:
+    """Extrait le symbole/code devise normalisé depuis un prix Inducks."""
+    m = _PRICE_TOKEN_RE.search(price_str or "")
+    if not m:
+        return ""
+    tok = m.group(1)
+    upper = tok.upper()
+    if tok == "€" or upper == "EUR":
+        return "EUR"
+    if upper == "GBP":
+        return "£"
+    if upper == "USD":
+        return "$"
+    return tok
+
+
 @functools.lru_cache(maxsize=256)
 def _publication_currency(pub_code: str) -> str:
     """Déduit la devise habituelle d'une publication depuis les derniers numéros dans Inducks."""
     if not pub_code:
         return ""
     try:
+        from collections import Counter
         from ..db.inducks_db import InducksDb
         conn = InducksDb()._get_conn()
         if not conn:
@@ -179,19 +209,76 @@ def _publication_currency(pub_code: str) -> str:
                 "SELECT price FROM issues WHERE LOWER(publicationcode) LIKE ? AND price IS NOT NULL AND price != '' ORDER BY rowid DESC LIMIT 10",
                 (f"{country}/%",),
             ).fetchall()
-        joined = " ".join(r[0] for r in rows if r and r[0])
-        if "€" in joined or re.search(r"\bEUR\b", joined, re.I):
-            return "EUR"
-        if "£" in joined or re.search(r"\bGBP\b", joined, re.I):
-            return "£"
-        if "$" in joined or re.search(r"\bUSD\b", joined, re.I):
-            return "$"
-        for code in ("PLN", "CHF", "BRL", "R$", "kr", "Rp"):
-            if re.search(rf"\b{re.escape(code)}\b", joined, re.I) or code in joined:
-                return code
+        tokens = [_extract_currency_token(r[0]) for r in rows if r and r[0]]
+        tokens = [t for t in tokens if t]
+        if tokens:
+            return Counter(tokens).most_common(1)[0][0]
     except Exception:
         pass
     return ""
+
+
+def _match_explicit_currency(text: str, country: str, default_curr: str) -> Optional[str]:
+    """Reconnaît un prix accompagné d'un symbole ou code devise explicite."""
+    m_p = _RE_UK_PENCE.search(text)
+    if m_p and (country in ("uk", "gb", "") or "pence" in text.lower()):
+        return f"{m_p.group(1)}p"
+
+    m_rp = _RE_IDR.search(text)
+    if m_rp:
+        return f"Rp {m_rp.group(1).replace('.', '').replace(',', '').strip()}"
+
+    m_vnd = _RE_VND.search(text)
+    if m_vnd and (country in ("vn", "") or "đ" in text or "vnd" in text.lower() or "gia" in text.lower()):
+        return f"{m_vnd.group(1).replace('.', '').strip()} đ"
+
+    m_eur = _RE_EUR.search(text)
+    if m_eur:
+        val = (m_eur.group(1) or m_eur.group(2)).replace(",", ".")
+        try:
+            if 0.10 <= float(val) <= 250.0:
+                return f"EUR {val}"
+        except ValueError:
+            pass
+
+    m_gbp = _RE_GBP.search(text)
+    if m_gbp:
+        val = m_gbp.group(1).replace(",", ".")
+        return f"EUR {val}" if default_curr == "EUR" else f"£{val}"
+
+    m_usd = _RE_USD.search(text)
+    if m_usd:
+        return f"${m_usd.group(1)}"
+
+    m_kr = _RE_KR.search(text)
+    if m_kr:
+        return f"{m_kr.group(1)} kr"
+
+    m_lire = _RE_LIRE.search(text)
+    if m_lire:
+        return f"{m_lire.group(1)} L."
+
+    m_ff = _RE_FRANC.search(text)
+    if m_ff and country in ("fr", "be", ""):
+        return f"{m_ff.group(1)} F"
+
+    return None
+
+
+def _match_bare_decimal_price(text: str, default_curr: str) -> Optional[str]:
+    """Repli sur la devise Inducks de la publication si un prix décimal nu apparaît."""
+    if not default_curr:
+        return None
+    m_bare = _RE_BARE_PRICE.search(text)
+    if not m_bare:
+        return None
+    val = m_bare.group(1).replace(",", ".")
+    try:
+        if 0.10 <= float(val) <= 250.0:
+            return f"{default_curr}{val}" if default_curr in ("$", "£") else f"{default_curr} {val}"
+    except ValueError:
+        pass
+    return None
 
 
 def extract_price_from_text(text: str, pub_code: str = "") -> Optional[str]:
@@ -201,77 +288,9 @@ def extract_price_from_text(text: str, pub_code: str = "") -> Optional[str]:
     """
     if not text:
         return None
-
     country = pub_code.split("/")[0].lower() if "/" in pub_code else ""
-
-    # A) UK pence (e.g. '7p', '10p', '15p')
-    m_p = re.search(r"\b([0-9]{1,2})\s*p\b", text, re.IGNORECASE)
-    if m_p and (country in ("uk", "gb", "") or "pence" in text.lower()):
-        return f"{m_p.group(1)}p"
-
-    # B) Indonesian Rupiah (e.g. 'Rp 12.000', 'Rp. 6.500', 'HARGA RP 12000')
-    m_rp = re.search(r"\b(?:rp\.?|idr)\s*([0-9]{1,3}(?:[.,][0-9]{3})*|[0-9]{4,6})\b", text, re.IGNORECASE)
-    if m_rp:
-        val = m_rp.group(1).replace(".", "").replace(",", "").strip()
-        return f"Rp {val}"
-
-    # C) Vietnamese Dong (e.g. '12.000 đ', '15.000 VND', '12000 d', 'Gia3.500d')
-    m_vnd = re.search(r"(?:gi[aá]\s*:?\s*)?([0-9]{1,3}(?:\.[0-9]{3})+|[0-9]{4,6})\s*(?:đ|vnd|d)\b", text, re.IGNORECASE)
-    if m_vnd and (country in ("vn", "") or "đ" in text or "vnd" in text.lower() or "gia" in text.lower()):
-        val = m_vnd.group(1).replace(".", "").strip()
-        return f"{val} đ"
-
-    # D) Euro (e.g. '3,90 €', '€ 3.90', 'EUR 3,90') — realistic price bounds (0.10 to 250.00)
-    m_eur = re.search(r"(?:€|eur)\s*([0-9]{1,3}[.,][0-9]{2})\b|\b([0-9]{1,3}[.,][0-9]{2})\s*(?:€|eur)", text, re.IGNORECASE)
-    if m_eur:
-        val = (m_eur.group(1) or m_eur.group(2)).replace(",", ".")
-        try:
-            if 0.10 <= float(val) <= 250.0:
-                return f"EUR {val}"
-        except ValueError:
-            pass
-
-    # E) British Pounds (£) or Euro misread as £ by OCR in Eurozone
     default_curr = _publication_currency(pub_code)
-    m_gbp = re.search(r"£\s*([0-9]+[.,]?[0-9]*)", text)
-    if m_gbp:
-        val = m_gbp.group(1).replace(",", ".")
-        if default_curr == "EUR":
-            return f"EUR {val}"
-        return f"£{val}"
-
-    # F) US / Canadian Dollars ($)
-    m_usd = re.search(r"\$\s*([0-9]+[.,][0-9]{2})", text)
-    if m_usd:
-        return f"${m_usd.group(1)}"
-
-    # G) Scandinavian Crowns (kr, DKK, SEK, NOK)
-    m_kr = re.search(r"([0-9]+[.,]?[0-9]*)\s*(?:kr|sek|dkk|nok)\b", text, re.IGNORECASE)
-    if m_kr:
-        return f"{m_kr.group(1)} kr"
-
-    # H) Italian Lire (L., Lit)
-    m_lire = re.search(r"([0-9]{2,6})\s*(?:l\.|lit|lire)\b", text, re.IGNORECASE)
-    if m_lire:
-        return f"{m_lire.group(1)} L."
-
-    # I) French Francs (F, FF)
-    m_ff = re.search(r"([0-9]+[.,]?[0-9]*)\s*(?:f|ff|frs|francs)\b", text, re.IGNORECASE)
-    if m_ff and country in ("fr", "be", ""):
-        return f"{m_ff.group(1)} F"
-
-    # J) Repli sur la devise Inducks de la publication si un prix décimal nu apparaît (ex. '1,90' sans '€')
-    if default_curr:
-        m_bare = re.search(r"(?<![#\d])([0-9]{1,3}[.,][0-9]{2})\b", text)
-        if m_bare:
-            val = m_bare.group(1).replace(",", ".")
-            try:
-                if 0.10 <= float(val) <= 250.0:
-                    return f"{default_curr}{val}" if default_curr in ("$", "£") else f"{default_curr} {val}"
-            except ValueError:
-                pass
-
-    return None
+    return _match_explicit_currency(text, country, default_curr) or _match_bare_decimal_price(text, default_curr)
 
 
 def search_metadata_across_pages(
