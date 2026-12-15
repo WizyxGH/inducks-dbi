@@ -1,11 +1,7 @@
 import functools
-import json
 import os
 import re
-import subprocess
-import sys
 import unicodedata
-from pathlib import Path
 from typing import Optional, Tuple, List, Dict
 from PIL import Image
 
@@ -14,48 +10,50 @@ def _strip_accents(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", text or "") if not unicodedata.combining(c))
 
 
-def _load_shared_inducks_constants() -> Tuple[Dict[str, str], List[str]]:
-    """Charge MONTHS et knownPublishers() depuis Node (source unique JS+Python)."""
-    fallback_months = {
-        "janvier": "01", "fevrier": "02", "mars": "03", "avril": "04", "mai": "05", "juin": "06",
-        "juillet": "07", "aout": "08", "septembre": "09", "octobre": "10", "novembre": "11", "decembre": "12",
-        "january": "01", "february": "02", "march": "03", "april": "04", "may": "05", "june": "06",
-        "july": "07", "august": "08", "september": "09", "october": "10", "november": "11", "december": "12",
-    }
-    fallback_pubs = [
-        "Panini Comics", "Panini", "Arnoldo Mondadori Editore", "Mondadori", "Disney Hachette Presse",
-        "Unique Heritage Media", "Glénat", "Hachette", "Egmont Ehapa Media", "Egmont", "Ehapa Verlag", "Ehapa",
-        "Sanoma Uitgevers", "Sanoma", "Kathimerini", "Nees Kathimerines Ekdoseis", "Editora Abril", "Culturama",
-        "Gramedia", "IDW Publishing", "IDW", "Fantagraphics",
-    ]
+MONTHS_MAP: Dict[str, str] = {
+    "janvier": "01", "fevrier": "02", "mars": "03", "avril": "04", "mai": "05", "juin": "06",
+    "juillet": "07", "aout": "08", "septembre": "09", "octobre": "10", "novembre": "11", "decembre": "12",
+    "january": "01", "february": "02", "march": "03", "april": "04", "may": "05", "june": "06",
+    "july": "07", "august": "08", "september": "09", "october": "10", "november": "11", "december": "12",
+    "gennaio": "01", "febbraio": "02", "marzo": "03", "aprile": "04", "maggio": "05", "giugno": "06",
+    "luglio": "07", "agosto": "08", "settembre": "09", "ottobre": "10", "dicembre": "12",
+    "januar": "01", "februar": "02", "marz": "03", "maerz": "03", "juni": "06",
+    "juli": "07", "oktober": "10", "dezember": "12",
+    "enero": "01", "febrero": "02", "abril": "04", "mayo": "05", "junio": "06",
+    "julio": "07", "septiembre": "09", "octubre": "10", "noviembre": "11", "diciembre": "12",
+    "janeiro": "01", "fevereiro": "02", "junho": "06", "julho": "07", "outubro": "10", "dezembro": "12",
+    "januari": "01", "februari": "02", "maart": "03", "mei": "05", "augustus": "08",
+}
+
+_FALLBACK_PUBLISHERS: List[str] = [
+    "Panini Comics", "Panini", "Arnoldo Mondadori Editore", "Mondadori", "Disney Hachette Presse",
+    "Unique Heritage Media", "Glénat", "Hachette", "Egmont Ehapa Media", "Egmont", "Ehapa Verlag", "Ehapa",
+    "Sanoma Uitgevers", "Sanoma", "Kathimerini", "Nees Kathimerines Ekdoseis", "Editora Abril", "Culturama",
+    "Gramedia", "IDW Publishing", "IDW", "Fantagraphics",
+]
+
+
+def _load_known_publishers() -> List[str]:
+    """Charge les éditeurs connus depuis inducks_publisher (inducks.sqlite) avec repli léger."""
     try:
-        core_dir = Path.cwd() / "src" / "core"
-        if not core_dir.exists():
-            core_dir = Path(__file__).resolve().parents[2] / "src" / "core"
-        if str(core_dir) not in sys.path:
-            sys.path.insert(0, str(core_dir))
-        from config import node_executable
-        node = node_executable()
-        parser_uri = (core_dir / "inducks" / "name_parser.mjs").as_uri()
-        index_uri = (core_dir / "inducks" / "issue_index.mjs").as_uri()
-        if not node:
-            return fallback_months, fallback_pubs
-        js_code = (
-            f"Promise.all([import({json.dumps(parser_uri)}), import({json.dumps(index_uri)})])"
-            ".then(([p, i]) => console.log(JSON.stringify({months: p.MONTHS, publishers: i.knownPublishers()})))"
-        )
-        proc = subprocess.run([node, "-e", js_code], capture_output=True, text=True, encoding="utf-8", timeout=10)
-        if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout)
-            months = {k: f"{int(v):02d}" for k, v in (data.get("months") or {}).items()} or fallback_months
-            pubs = list(data.get("publishers") or []) or fallback_pubs
-            return months, pubs
+        from ..db.inducks_db import InducksDb
+        db = InducksDb()
+        off = db.get_official_conn()
+        if off and off.execute("SELECT 1 FROM sqlite_master WHERE name='inducks_publisher'").fetchone():
+            rows = off.execute(
+                "SELECT DISTINCT publishername FROM inducks_publisher WHERE LENGTH(publishername) >= 3"
+            ).fetchall()
+            db.close()
+            if rows:
+                pubs = sorted({r[0].strip() for r in rows if r and r[0] and r[0].strip()}, key=len, reverse=True)
+                return pubs
+        db.close()
     except Exception:
         pass
-    return fallback_months, fallback_pubs
+    return list(_FALLBACK_PUBLISHERS)
 
 
-MONTHS_MAP, KNOWN_PUBLISHERS = _load_shared_inducks_constants()
+KNOWN_PUBLISHERS = _load_known_publishers()
 _MONTH_RE_PART = "|".join(re.escape(k) for k in sorted(MONTHS_MAP, key=len, reverse=True))
 _DATE_DMY_RE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th|er)?\s+({_MONTH_RE_PART})\.?[,\s]+(\d{{4}})\b", re.IGNORECASE)
 _DATE_MDY_RE = re.compile(rf"\b({_MONTH_RE_PART})\.?\s+(\d{{1,2}})(?:st|nd|rd|th|er)?[,\s]+(\d{{4}})\b", re.IGNORECASE)
