@@ -33,11 +33,17 @@ index files (`.dbi`) and story databases (`.fsb`, `.dbs`):
   from `artist_embeddings.npz`. `CoverEmbeddingIndex` performs global DINOv2 similarity matching over
   cover scans. All heavy ML dependencies (`torch`, `torchvision`, `ultralytics`, `numpy`) are
   imported lazily so environments without `[vision]` return `[]` gracefully.
+- **`inducks_dbi.generator` & analysis pipeline** (`[generator]` extra): full archive/OCR index
+  generation (`generator`, `cover_parser`, `toc_detector`, `character_detector`, `series_detector`,
+  `story_segmenter`, `story_describer`, `splash_extractor`, `metadata_extractor`, `accents`,
+  `subpage_matcher`, `inducks_db`, `build_cache`, `dbi_fix`, `consolidate_dbi`, `reindex_pages`).
 
 ## Install
 
 ```bash
-pip install "inducks-dbi[covers] @ git+https://github.com/WizyxGH/inducks-dbi@v0.2.1"
+pip install "inducks-dbi[covers] @ git+https://github.com/WizyxGH/inducks-dbi@main"
+# Or with full OCR & index generation pipeline:
+pip install "inducks-dbi[covers,generator] @ git+https://github.com/WizyxGH/inducks-dbi@main"
 ```
 
 ## Tests

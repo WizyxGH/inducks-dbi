@@ -14,6 +14,19 @@ dependencies = []
 [project.optional-dependencies]
 covers = ["Pillow>=10"]
 vision = ["Pillow>=10", "numpy>=1.24", "torch>=2.0", "torchvision>=0.15", "ultralytics>=8.0"]
+generator = [
+    "Pillow>=10",
+    "pymupdf>=1.24",
+    "rarfile>=4.1",
+    "pikepdf>=8.0",
+    "paddleocr>=3.0",
+    "paddlepaddle>=3.0",
+    "requests>=2.31",
+    "numpy>=1.24",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+inducks_dbi = ["*.json"]
