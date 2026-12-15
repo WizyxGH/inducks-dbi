@@ -127,30 +127,24 @@ def get_ocr(lang: Optional[str] = None, silent: bool = False):
     if target_lang not in _OCR_INSTANCES:
         if not silent:
             print(f"  ⏳ Initialisation du moteur PaddleOCR (lang={target_lang})...", flush=True)
+        import logging
         from paddleocr import PaddleOCR
+
+        logging.getLogger("ppocr").setLevel(logging.WARNING)
         # Ultra-fast pipeline without unnecessary document rotation/unwarping
         # Note: enable_mkldnn=False évite l'épuisement mémoire ("could not create a memory object")
         # rencontré sur Windows lors du traitement de longues séries de pages (100+ pages).
+        common_kwargs = dict(
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+            enable_mkldnn=False,
+            use_gpu=False,
+        )
         try:
-            instance = PaddleOCR(
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                lang=target_lang,
-                enable_mkldnn=False,
-                use_gpu=False,
-                show_log=False,
-            )
+            instance = PaddleOCR(lang=target_lang, **common_kwargs)
         except Exception:
-            instance = PaddleOCR(
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                lang="en",
-                enable_mkldnn=False,
-                use_gpu=False,
-                show_log=False,
-            )
+            instance = PaddleOCR(lang="en", **common_kwargs)
         _OCR_INSTANCES[target_lang] = instance
         if not silent:
             print("  ✅ Moteur OCR prêt.", flush=True)
