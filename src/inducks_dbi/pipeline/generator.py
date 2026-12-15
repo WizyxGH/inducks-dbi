@@ -415,8 +415,8 @@ def _resolve_story_characters(
                 hero_code = v_hero
             if v_xapp and "xapp" not in entry_tags:
                 entry_tags["xapp"] = ",".join(sorted(v_xapp))
-        except Exception as err:
-            log_progress(f"  [i] Vision couverture indisponible ({err})")
+        except Exception:
+            pass
 
     if hero_code and hero_code != "--" and "xapp" in entry_tags:
         curr = [x.strip() for x in entry_tags["xapp"].split(",") if x.strip()]
