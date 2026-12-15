@@ -12,66 +12,25 @@ from typing import Dict, List, Optional, Set, Tuple
 from inducks_dbi.stories import format_fsb_story, format_dbs_story
 from ..models import DbiEntry, DbiIssue
 
-# Common character code to Italian name mappings for FSB
-IT_CHARACTER_MAP = {
-    "US": "Zio Paperone",
-    "DD": "Paperino",
-    "MM": "Topolino",
-    "MI": "Minni",
-    "GO": "Pippo",
-    "PL": "Pluto",
-    "PE": "Gambadilegno",
-    "SCU": "Sgrinfia",
-    "OH": "Manetta",
-    "CAS": "Basettoni",
-    "GD": "Nonna Papera",
-    "GY": "Archimede",
-    "GU": "Ciccio",
-    "BRI": "Brigitta",
-    "GL": "Gastone",
-    "RKD": "Rockerduck",
-    "OR": "Orazio",
-    "CL": "Clarabella",
-    "DA": "Paperina",
-    "HDL": "Qui, Quo, Qua",
-    "PB": "Pico de Paperis",
-    "BIQ": "Indiana Pipps",
-    "Plottigat": "Plottigatt",
-    "Billy Goat": "Billy la capra",
-}
-
-# Hero names mapping to canonical Italian hero field in FSB
-IT_HERO_MAP = {
-    "Ciccio": "Ciccio",
-    "GU": "Ciccio",
-    "Gambadilegno": "Gambadilegno",
-    "PE": "Gambadilegno",
-    "Topolino": "Topolino",
-    "MM": "Topolino",
-    "Paperino": "Paperino",
-    "DD": "Paperino",
-    "Paperoga": "Paperoga",
-    "Archimede": "Archimede",
-    "GY": "Archimede",
-}
-
-
 def resolve_it_character_name(char: str, conn=None) -> str:
-    """Resolve character code or English name to canonical Italian name for FSB."""
+    """Resolve character code or name to canonical Italian name for FSB via Inducks."""
     char_clean = char.strip()
     if not char_clean:
         return ""
 
-    if char_clean in IT_CHARACTER_MAP:
-        return IT_CHARACTER_MAP[char_clean]
-
     if conn:
         try:
-            # Query official Italian character name from database
             row = conn.execute(
                 "SELECT charactername FROM characters WHERE charactercode = ? AND lang = 'it' LIMIT 1",
-                (char_clean,)
+                (char_clean,),
             ).fetchone()
+            if not row:
+                row = conn.execute(
+                    "SELECT c2.charactername FROM characters c1 "
+                    "JOIN characters c2 ON c1.charactercode = c2.charactercode "
+                    "WHERE LOWER(c1.charactername) = LOWER(?) AND c2.lang = 'it' LIMIT 1",
+                    (char_clean,),
+                ).fetchone()
             if row and row[0]:
                 return row[0]
         except Exception:
@@ -206,7 +165,7 @@ def export_inedits_for_issue(
 
             # Resolve hero for FSB line 4
             raw_hero = entry.hero.strip()
-            fsb_hero = IT_HERO_MAP.get(raw_hero, "")
+            fsb_hero = resolve_it_character_name(raw_hero, conn) if raw_hero and raw_hero != "--" else ""
 
             # If hero is in char_list, remove from char_list to avoid redundancy in FSB line 4
             if fsb_hero and fsb_hero in char_list:

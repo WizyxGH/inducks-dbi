@@ -50,9 +50,13 @@ def _get_pub_prov_regex(db: Optional[InducksDb]) -> Optional[re.Pattern]:
         rows = db._get_conn().execute(
             "SELECT DISTINCT title FROM publications WHERE LENGTH(title) >= 6 LIMIT 400"
         ).fetchall()
-        titles = [re.escape(r[0].strip()) for r in rows if r and r[0] and len(r[0].strip()) >= 6]
-        if titles:
-            pat = re.compile(rf"\s*[-–—:,]\s*(?:{'|'.join(titles)})\b", re.I)
+        terms = [re.escape(r[0].strip()) for r in rows if r and r[0] and len(r[0].strip()) >= 6]
+        off = db.get_official_conn()
+        if off and off.execute("SELECT 1 FROM sqlite_master WHERE name='inducks_country'").fetchone():
+            c_rows = off.execute("SELECT DISTINCT countryname FROM inducks_country WHERE LENGTH(countryname) >= 4").fetchall()
+            terms.extend(re.escape(r[0].strip()) for r in c_rows if r and r[0] and len(r[0].strip()) >= 4)
+        if terms:
+            pat = re.compile(rf"\s*[-–—:,]\s*(?:{'|'.join(terms)})\b", re.I)
     except Exception:
         pass
     _PUB_PROV_CACHE[key] = pat
@@ -443,7 +447,7 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
                 printed_title = t_row[0]
             result["title"] = printed_title
             result["hero"] = det["hero"]
-            trans_name = extract_translator(lines)
+            trans_name = extract_translator(lines, db=db)
             if trans_name:
                 result["tags"]["trans"] = trans_name
             return result
@@ -457,14 +461,14 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
     result["title"] = printed_title
 
     # 5. Extract translator if present on splash page
-    trans_name = extract_translator(lines)
+    trans_name = extract_translator(lines, db=db)
     if trans_name:
         result["tags"]["trans"] = trans_name
 
     return result
 
 
-def extract_translator(lines: List[str]) -> Optional[str]:
+def extract_translator(lines: List[str], db: Optional[InducksDb] = None) -> Optional[str]:
     """
     Extracts translator credit across international conventions:
     Vietnamese: 'Ngui dichVAN THANG', 'Nguoi dich DONG QUYNH', 'Nguidich VIETDUNG'
@@ -482,19 +486,10 @@ def extract_translator(lines: List[str]) -> Optional[str]:
             raw = re.split(r"[.?!:;,\(\)]|\b(?:huh|can't|look|folks)\b", raw, flags=re.I)[0].strip()
             if 2 <= len(raw) <= 30 and not any(ch in raw for ch in ["©", "@"]):
                 clean_name = raw.title()
-                norm_vn_plain = plain(clean_name).replace(" ", "")
-                vn_map = {
-                    "dongquynh": "Đông Quỳnh",
-                    "vanthang": "Văn Thắng",
-                    "vietdung": "Việt Dũng",
-                    "trunghai": "Trung Hải",
-                    "trunghal": "Trung Hải",
-                    "thanhvan": "Thanh Vân",
-                    "ngocbich": "Ngọc Bích",
-                    "minhtri": "Minh Trí",
-                }
-                if norm_vn_plain in vn_map:
-                    return vn_map[norm_vn_plain]
+                if db:
+                    res = db.resolve_person(clean_name)
+                    if res and res[1]:
+                        return res[1]
                 return clean_name
 
         # Indonesian: 'Penerjemah', 'Alih Bahasa'
