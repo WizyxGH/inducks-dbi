@@ -85,11 +85,10 @@ class CoverCharacterDetector:
     def __init__(self, index_path: Path, yolo_model_path: Optional[Path] = None):
         import numpy as np
         import torch
-        from torchvision import transforms
 
         self.np = np
         self.torch = torch
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.model, self.transform, self.device = _get_dinov2()
 
         data = np.load(str(index_path), allow_pickle=True)
         self.embeddings = data["embeddings"]
@@ -97,14 +96,6 @@ class CoverCharacterDetector:
         self.metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else list(raw_meta)
         norms = np.linalg.norm(self.embeddings, axis=1, keepdims=True)
         self.norm_embeddings = self.embeddings / np.maximum(norms, 1e-8)
-
-        self.model = torch.hub.load("facebookresearch/dinov2", "dinov2_vits14", verbose=False)
-        self.model.eval().to(self.device)
-        self.transform = transforms.Compose([
-            transforms.Resize((224, 224)),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
-        ])
 
         self.yolo_model = None
         if yolo_model_path and yolo_model_path.exists():
@@ -356,8 +347,10 @@ def build_cover_index(
     model, transform, device = _get_dinov2()
 
     def _fetch_one(row):
+        from .covers import scan_url
+
         sc, url_path = row
-        url = f"https://inducks.org/hr.php?image=https://outducks.org/webusers/webusers/{url_path}&normalsize=1"
+        url = scan_url(url_path)
         try:
             data = fetch(url)
             if not data:

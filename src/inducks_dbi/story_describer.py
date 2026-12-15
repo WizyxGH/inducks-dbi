@@ -64,6 +64,14 @@ def _call_llm_for_description(
         )
 
         char_str = ", ".join(characters) if characters else hero
+        lang_short = (lang or "en").lower().split("-")[0]
+        local_req = (
+            f"\n2. In language '{lang_short}' for the '[desc-{lang_short}:...]' tag:\n"
+            f"   - Max 15 words describing the core plot.\n"
+            if lang_short != "en"
+            else ""
+        )
+        local_fmt = f"\nLOCAL: <{lang_short} description>" if lang_short != "en" else ""
         prompt = f"""You are an expert cataloguer for the Inducks Disney comic bibliography following Bolderbast rules.
 Story Title: {title}
 Main Characters: {char_str}
@@ -79,13 +87,9 @@ Generate a concise 1-sentence plot premise description following strict Bolderba
    - Use standard Inducks character codes (e.g. DD for Donald, US for Scrooge, MM for Mickey, PE for Pete, GU for Gus Goose, GD for Grandma Duck, GO for Goofy, GY for Gyro, RKD for Rockerduck, BRI for Brigitta).
    - Summarize the main premise or inciting incident clearly (do NOT reveal the surprise ending / no spoilers).
    - Never repeat the story title.
-   - Max 20 words.
-2. In Italian for the FSB database line:
-   - Max 15 words in Italian describing the core plot.
-
+   - Max 20 words.{local_req}
 Format your response exactly as:
-EN: <english description>
-IT: <italian description>"""
+EN: <english description>{local_fmt}"""
 
         model_name = os.getenv("LLM_MODEL", "gpt-4o-mini" if "openai.com" in (base_url or "") or api_key.startswith("sk-") else "gemini-1.5-flash")
         resp = client.chat.completions.create(
@@ -97,16 +101,16 @@ IT: <italian description>"""
         content = resp.choices[0].message.content.strip()
 
         m_en = re.search(r"EN:\s*(.+)", content)
-        m_it = re.search(r"IT:\s*(.+)", content)
+        m_local = re.search(r"(?:LOCAL|IT):\s*(.+)", content)
         en_desc = m_en.group(1).strip() if m_en else ""
-        it_desc = m_it.group(1).strip() if m_it else ""
+        local_desc = m_local.group(1).strip() if m_local else ""
 
         # Remove quotes or trailing periods
         en_desc = re.sub(r"^[\"']|[\"'\.]+$", "", en_desc).strip()
-        it_desc = re.sub(r"^[\"']|[\"'\.]+$", "", it_desc).strip()
+        local_desc = re.sub(r"^[\"']|[\"'\.]+$", "", local_desc).strip()
 
         if en_desc:
-            return en_desc, it_desc
+            return en_desc, (local_desc if lang_short != "en" else "")
     except Exception:
         pass
 
@@ -175,7 +179,8 @@ def _heuristic_description(
     if action_en.lower() == title.strip().lower():
         action_en = f"{action_en} adventure"
 
-    return action_en, action_it
+    lang_short = (lang or "en").lower().split("-")[0]
+    return action_en, (action_it if lang_short == "it" else "")
 
 
 def generate_story_description(

@@ -52,8 +52,12 @@ _AD_PROMO_RE = re.compile(
     r"\b(?:"
     r"publicit[eé]|bon\s+de\s+commande|abonnez[\s-]vous|abonnement|"
     r"offre\s+sp[eé]ciale|calciatori|pencil\s+tin|tin\s+speciale|"
-    r"operazione\s+a\s+premio|regolamento|abbonamenti|spedizione|"
-    r"en\s+kiosque\s+d[eè]s\s+le|disponible\s+en\s+librairie"
+    r"operazione\s+a\s+premio|regolamento|abbonamenti|abbonati|spedizione|"
+    r"en\s+kiosque\s+d[eè]s\s+le|disponible\s+en\s+librairie|"
+    r"panini\s*\.?\s*it|panini\s*comics|fumetteria|libreria|edicol[ae]|"
+    r"in\s+vendita|collezione|attacca|calciobalilla|poster|speciale\s+regalo|"
+    r"rendi\s+magic[ao]|"
+    r"dal\s*\d+\s*(?:ottobre|novembre|dicembre|gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre)"
     r")\b",
     re.IGNORECASE,
 )

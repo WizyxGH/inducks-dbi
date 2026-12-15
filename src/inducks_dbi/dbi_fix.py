@@ -23,9 +23,9 @@ import tempfile
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-import dizni_check as D
+from . import dizni_check as D
 from .inducks_db import DB_PATH
-from inducks_dbi import lines as L
+from . import lines as L
 
 SEVERITIES = D.SEVERITIES
 say = D.say

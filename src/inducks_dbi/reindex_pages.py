@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Tuple, Any
 
 # Réutilisation de inducks_dbi (DisneyComicsHub / apps / inducks-dbi)
 from inducks_dbi import lines as L
+from inducks_dbi.lines import page_suffix
 
 # Réutilisation des chemins et configuration
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -99,16 +100,6 @@ def first_page_of(entrycode: str) -> Optional[int]:
 def is_paged(entrycode: str) -> bool:
     """Détecte si un code d'entrée ou un suffixe utilise la numérotation par page (pNNN)."""
     return bool(re.search(r"p\d+", entrycode or "", re.IGNORECASE))
-
-
-def page_suffix(page: int, total_pages: int, sub_letter: str = "") -> str:
-    """Génère le suffixe paginé Bolderbast :
-    - p01..p99 si total_pages <= 99
-    - p001..p999 si total_pages >= 100
-    - Ajoute la sous-lettre 'a', 'b'... en cas d'entrées multiples sur la même page.
-    """
-    digits = 2 if total_pages <= 99 else 3
-    return f"p{page:0{digits}d}{sub_letter}"
 
 
 def split_entry_code(entrycode: str, issue_code: str) -> Tuple[str, str]:

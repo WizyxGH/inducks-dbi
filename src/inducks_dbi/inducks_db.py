@@ -873,6 +873,28 @@ class InducksDb:
 
         return details
 
+    def find_latest_story_template(self, title_prefix: str, target_pages: int = 1) -> Optional[Dict[str, any]]:
+        """Retourne les détails du dernier épisode connu d'une série récurrente (pour crédits/layout par défaut)."""
+        try:
+            cur = self._get_conn().cursor()
+            row = cur.execute(
+                """
+                SELECT s.storycode
+                FROM stories s
+                JOIN storyversions sv ON sv.storycode = s.storycode
+                WHERE LOWER(s.title) LIKE LOWER(?)
+                  AND (? <= 0 OR sv.entirepages = ?)
+                ORDER BY s.storycode DESC
+                LIMIT 1
+                """,
+                (f"{title_prefix}%", target_pages, target_pages),
+            ).fetchone()
+            if row:
+                return self.get_story_details(row[0], target_pages=target_pages)
+        except Exception:
+            pass
+        return None
+
     def resolve_publication(self, pub_code: str) -> Optional[Tuple[str, str, str]]:
         """
         Returns (publicationcode, countrycode, title) e.g. ('it/TL', 'it', 'Topolino').

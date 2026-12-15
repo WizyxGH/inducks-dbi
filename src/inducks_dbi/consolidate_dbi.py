@@ -11,50 +11,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    from inducks_dbi import lines as L  # noqa: E402
-except ImportError:
-    # Fallback autonome sans dépendance externe (compatible CI GitHub Actions)
-    import dataclasses
-
-    @dataclasses.dataclass
-    class _FallbackBlock:
-        code: str
-        lines: List[str] = dataclasses.field(default_factory=list)
-
-        @property
-        def header(self) -> str:
-            return self.lines[0] if self.code and self.lines else ""
-
-    class _FallbackLines:
-        Block = _FallbackBlock
-
-        @staticmethod
-        def is_header(line: str) -> bool:
-            return len(line) >= 15 and line[13] == "h" and line[14] in "123"
-
-        @staticmethod
-        def is_comment(line: str) -> bool:
-            return not line.strip() or line.startswith(" ") or "^^" in line
-
-        @staticmethod
-        def split_blocks(lines: List[str], strip_trailing_blanks: bool = True) -> List[_FallbackBlock]:
-            blocks = []
-            curr_block = None
-            for line in lines:
-                if len(line) >= 15 and line[13] == "h" and line[14] in "123":
-                    if curr_block:
-                        blocks.append(curr_block)
-                    code = re.sub(r"\s+", " ", line[:12].strip()).strip()
-                    curr_block = _FallbackBlock(code=code, lines=[line])
-                elif curr_block:
-                    curr_block.lines.append(line)
-            if curr_block:
-                blocks.append(curr_block)
-            return blocks
-
-    L = _FallbackLines
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from inducks_dbi import lines as L  # noqa: E402
 
 
 def extract_pub_and_issue(code: str) -> Tuple[str, int, str]:

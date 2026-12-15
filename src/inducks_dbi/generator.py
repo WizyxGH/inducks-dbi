@@ -1,6 +1,4 @@
 import os
-import unicodedata
-import json
 from pathlib import Path
 
 os.environ["PYTHONWARNINGS"] = "ignore"
@@ -25,23 +23,45 @@ from PIL import Image
 # Import local modules
 from .models import DbiIssue, DbiEntry
 from .inducks_db import InducksDb
-from .ocr_engine import run_ocr_on_pil, ocr_bytes_region, ocr_bottom_margin, ocr_top_header, ocr_pages, set_default_ocr_lang
-from .toc_detector import parse_sommario_texts, ParsedSommarioItem
-from .margin_inspector import extract_margin_metadata
+from .ocr_engine import run_ocr_on_pil, ocr_bytes_region, ocr_pages, set_default_ocr_lang
+from .toc_detector import ParsedSommarioItem
 from .layout_classifier import analyze_page_layout, story_tiers, classify_entry_type
 from .splash_extractor import extract_splash_info, logo_title, parse_credits, hero_from_header, known_title
-from .accents import restore_accents, restore_title, language, publication_titles, plain
+from .accents import restore_title, language, publication_titles, plain
 from .reference_loader import parse_reference_issue
 from .archive_loader import LazyArchive  # (ajoute aussi la racine du projet au chemin d'import)
-from .metadata_extractor import extract_date_from_text, extract_price_from_text, search_metadata_across_pages
+from .metadata_extractor import search_metadata_across_pages
 from .story_segmenter import detect_story_boundaries, find_entry_end_page
 from .layout_engine import determine_story_layout
 from .disney_filter import (
     is_disney_content,
-    _DISNEY_ARTICLE_KW,
+    _AD_PROMO_RE as _AD_PAGE_RE,
     _NON_DISNEY_ARTICLE_KW,
-    _NON_DISNEY_COMIC_RE,
 )
+_DEFAULT_GAME_TITLE_BY_LANG = {
+    "fr": "Jeux",
+    "it": "Giochi",
+    "en": "Games",
+    "de": "Rätsel",
+    "es": "Juegos",
+    "pt": "Jogos",
+    "nl": "Spelletjes",
+    "da": "Opgaver",
+    "sv": "Pyssel",
+    "no": "Oppgaver",
+    "nb": "Oppgaver",
+    "fi": "Tehtävät",
+    "pl": "Zagadki",
+    "cs": "Hádanky",
+    "hu": "Rejtvények",
+    "ro": "Jocuri",
+    "el": "Παιχνίδια",
+    "ru": "Игры",
+    "id": "Permainan",
+    "vi": "Trò chơi",
+}
+_GENERIC_GAME_HEADERS = {"jeu", "jeux", "les jeux", "giochi", "games", "rätsel", "juegos", "jogos", "spelletjes", "quiz"}
+
 story_layout = determine_story_layout
 try:
     from src.core.console import paint_line, color_enabled, STYLES, RESET
@@ -90,92 +110,19 @@ def resolve_creators(text: str, db: InducksDb) -> Tuple[str, str]:
         return "->", ",".join(fullnames)
 
 
-def detect_gag_characters(lines: List[str], city: str = "Paperopoli") -> List[str]:
-    """
-    Détecte précisément les personnages apparaissant dans un gag ou une page à partir
-    du texte OCR des bulles de dialogue et répliques.
-    Retourne la liste des codes Inducks (ex: ['US', 'RKD'] pour Picsou et Flairsou).
-    """
-    text = " ".join(lines).lower()
-    chars = set()
+def detect_gag_characters(
+    lines: List[str],
+    city: str = "Paperopoli",
+    lang: str = "it",
+    db: Optional[InducksDb] = None,
+) -> List[str]:
+    """Détecte les personnages d'un gag depuis la base Inducks (`character_detector`), avec repli par ville."""
+    from .character_detector import detect_characters_for_story
 
-    # Zio Paperone / Scrooge (Picsou)
-    if any(k in text for k in ["paperone", "zio paperone", "numero uno", "fantastiliard", "deposito"]):
-        chars.add("US")
-
-    # Rockerduck (Flairsou)
-    if any(k in text for k in ["rockerduck", "numero due", "mangio il cappello", "mangerò il cappello", "pivello"]):
-        chars.add("RKD")
-
-    # Paperino / Donald
-    if any(k in text for k in ["paperino", "313", "paolino", "amaca", "debiti"]):
-        chars.add("DD")
-
-    # Paperina / Daisy
-    if any(k in text for k in ["paperina"]):
-        chars.add("DA")
-
-    # Paperoga / Fethry
-    if any(k in text for k in ["paperoga"]):
-        chars.add("FE")
-
-    # Gastone / Gladstone
-    if any(k in text for k in ["gastone", "fortunato"]):
-        chars.add("GL")
-
-    # Archimede / Gyro
-    if any(k in text for k in ["archimede", "edisòn", "invenzione"]):
-        chars.add("GY")
-
-    # Nipotini Qui, Quo, Qua / Huey, Dewey, Louie
-    if any(k in text for k in ["qui, quo, qua", "qui quo qua", "giovani marmotte", "marmotte"]):
-        chars.add("HDL")
-
-    # Bassotti / Beagle Boys
-    if any(k in text for k in ["bassott", "176-"]):
-        chars.add("BB")
-
-    # Amelia / Magica De Spell
-    if any(k in text for k in ["amelia", "fattucchiera", "vesuvio"]):
-        chars.add("MDS")
-
-    # Brigitta & Battista & Filo Sganga
-    if "brigitta" in text:
-        chars.add("BRI")
-    if "battista" in text:
-        chars.add("Battista")
-    if "sganga" in text:
-        chars.add("FZ")
-
-    # Nonna Papera & Ciccio
-    if "nonna papera" in text or "papera" in text and "torta" in text:
-        chars.add("GD")
-    if "ciccio" in text:
-        chars.add("GU")
-
-    # Univers Topolinia / Mickey
-    if any(k in text for k in ["topolino"]):
-        chars.add("MM")
-    if any(k in text for k in ["pippo"]):
-        chars.add("GO")
-    if any(k in text for k in ["minni"]):
-        chars.add("MI")
-    if any(k in text for k in ["pluto"]):
-        chars.add("PL")
-    if any(k in text for k in ["basettoni"]):
-        chars.add("CAS")
-    if any(k in text for k in ["manetta"]):
-        chars.add("SCU")
-    if any(k in text for k in ["gambadilegno", "pietro"]):
-        chars.add("PE")
-    if any(k in text for k in ["macchia nera"]):
-        chars.add("PB")
-
-    if chars:
-        # Ordre canonique Inducks : US en tête ou DD
+    _, xapp = detect_characters_for_story({1: lines}, 1, 1, lang=lang, min_count=1, db=db)
+    if xapp:
         priority = {"US": 1, "DD": 2, "MM": 3, "RKD": 4, "DA": 5, "GO": 6}
-        return sorted(list(chars), key=lambda c: (priority.get(c, 50), c))
-
+        return sorted(xapp, key=lambda c: (priority.get(c, 50), c))
     return ["MM"] if city == "Topolinia" else ["DA", "DD"]
 
 
@@ -238,9 +185,6 @@ def colorize_dbi(dbi_text: str) -> str:
 
 
 from .cover_parser import (  # noqa: E402
-    _COVER_ISSUE_NUM_RE,
-    _strip_filename_dates,
-    load_publication_overrides,
     parse_cover_metadata,
     scan_indicia_issue_number,
     estimate_issue_number_by_date,
@@ -294,15 +238,6 @@ _ARTICLE_CREDIT_RE = re.compile(
     r"(?:^|\n)\s*(?:di|par|von|by)\s+([A-Z][a-zà-ÿ]+(?:\s+[A-Z][a-zà-ÿ]+){0,3})"
     r"(?:\s*[-–—]\s*(?:FOTO|ILLUSTRAZIONI|DISEGNI|TESTI)\s*[:\s])?",
     re.I | re.MULTILINE
-)
-
-# Pages qui sont clairement des publicités (pas des articles)
-_AD_PAGE_RE = re.compile(
-    r"\b(?:PANINI\s*\.?\s*IT|FUMETTERIA|LIBRERIA|EDICOL[AE]|ABBONATI|ABBONAMENTO|"
-    r"DAL\s*\d+\s*(?:OTTOBRE|NOVEMBRE|DICEMBRE|GENNAIO|FEBBRAIO|MARZO|APRILE|MAGGIO|GIUGNO|LUGLIO|AGOSTO|SETTEMBRE)|"
-    r"IN\s+VENDITA|COLLEZIONE|ATTACCA|CALCIATORI|POSTER|SPECIALE\s+REGALO|"
-    r"panini\s*comics|RENDI\s+MAGIC[AO])\b",
-    re.I
 )
 
 
@@ -434,7 +369,7 @@ def detect_gap_articles(
             if art_match:
                 artist_col, artist_tag = resolve_creators(art_match.group(1).strip(), db)
 
-            if not is_disney_article(detected_title, lines, {}, page_num, detected_pages, []):
+            if not is_disney_content(kind="article", title=detected_title, page_lines=lines)[0]:
                 p += 1
                 continue
 
@@ -468,13 +403,12 @@ def detect_gap_articles(
     return results
 
 
+from .lines import page_suffix
+
+
 def letter_suffix(position: int) -> str:
     """0 -> a, 25 -> z, 26 -> za, 51 -> zz, 52 -> zza."""
     return "z" * (position // 26) + chr(ord("a") + position % 26)
-
-
-def page_suffix(page: int, total_pages: int) -> str:
-    return f"p{page:0{2 if total_pages <= 99 else 3}d}"
 
 
 def assign_entry_codes(entries: List[DbiEntry], pages: List[int], prefix: str, total_pages: int,
@@ -673,24 +607,6 @@ _GENERIC_SECTION_TITLE = re.compile(
     r"^(?:devinette|quiz|jeux?|blagues?|gag|sommaire|[eé]dito(?:rial)?|courrier|photo(?:-gag)?|astuces?|bricolage|recette|horoscope)$",
     re.IGNORECASE,
 )
-
-
-def is_disney_article(
-    title: str,
-    page_lines_list: List[str],
-    entry_tags: dict,
-    start_p: int,
-    final_pages: int,
-    sommario_items: list,
-) -> bool:
-    """Returns True only if an editorial article is Disney/Inducks-relevant."""
-    ok, _ = is_disney_content(
-        kind="article",
-        title=title,
-        page_lines=page_lines_list,
-        entry_tags=entry_tags,
-    )
-    return ok
 
 
 def generate_issue_dbi(
@@ -984,43 +900,10 @@ def generate_issue_dbi(
     )
     add_entry(cover_entry, 1)
 
-    # 3. Add Fixed Illustrated Pages (p.2) if present in Italian Topolino (hors publicité)
-    if short_pub == "TL" and total_pages >= 4:
-        p2_bytes = archive.get_page_bytes(1)
-        p2_ocr = " ".join(ocr_bytes_region(p2_bytes, max_dim=800)).lower()
-        is_p2_ad = any(w in p2_ocr for w in ["calciatori", "pencil tin", "tin speciale", "collezione", "attacca", "calciobalilla", "abbonati", "poster"])
-        if not is_p2_ad:
-            p2_entry = DbiEntry(
-                entry_code=f"{short_pub} {issue_num}p002",
-                story_code=f"IC {short_pub} {issue_num}D",
-                pages=1,
-                layout="i",
-                tags={"xref": f"I {short_pub} {issue_num}-1P(illustration),IC {short_pub} {issue_num}(same idea)"}
-            )
-            add_entry(p2_entry, 2)
+    from .pub_hooks import apply_post_toc_hooks, apply_pre_toc_hooks, detect_last_page_gag
 
-    # 4. Check for Page 3 Gag (Silvia Ziche in Topolino)
-    if short_pub == "TL" and total_pages >= 3:
-        p3_bytes = archive.get_page_bytes(2)
-        p3_top = ocr_top_header(p3_bytes)
-        top_str = " ".join(p3_top).lower()
-        if "che aria tira" in top_str or "aria tira" in top_str:
-            gag_code = f"I {short_pub} {issue_num}-00"
-            city = "Topolinia" if "topolinia" in top_str else "Paperopoli"
-            p3_img = Image.open(io.BytesIO(p3_bytes))
-            p3_full_lines = run_ocr_on_pil(p3_img, max_dim=1400, silent=True)
-            chars_found = detect_gag_characters(p3_full_lines, city)
-            gag_entry = DbiEntry(
-                entry_code=f"{short_pub} {issue_num}p003",
-                story_code=gag_code,
-                pages=1,
-                layout="1a",
-                plot="SZi",
-                writ="SZi",
-                title=f"Che aria tira a... {city}",
-                tags={"xapp": ",".join(chars_found)}
-            )
-            add_entry(gag_entry, 3)
+    # 3-4. Spécialisations pré-sommaire (p.2 et gag p.3)
+    apply_pre_toc_hooks(archive, db, short_pub, issue_num, total_pages, detect_gag_characters, add_entry)
 
     # 5. Scan for Sommaire / Inhalt / Contents across pages 2..10
     # 3. Lecture de chaque page, une seule fois (texte réutilisé pour le sommaire et les débuts
@@ -1128,11 +1011,11 @@ def generate_issue_dbi(
         if not issdate and extra_date:
             issdate = extra_date
             issue.issue_date = extra_date
-            log_progress(f"[*] 📅 Date résolue par inspection des pages : {issdate}")
+            log_progress(f"[*] Date résolue par inspection des pages : {issdate}")
         if not price_has_amount and extra_price:
             price = extra_price
             issue.price = extra_price
-            log_progress(f"[*] 💰 Prix résolu par inspection des pages : {price}")
+            log_progress(f"[*] Prix résolu par inspection des pages : {price}")
 
     # 4. Sommaire / Table of Contents (TOC) : détection universelle automatique
     log_progress("[4/5] 📑 Recherche automatique du sommaire...")
@@ -1178,69 +1061,13 @@ def generate_issue_dbi(
     log_progress(f"[*] {len(coded)} histoire(s) à code imprimé ; "
                  f"{sum(1 for it in sommario_items if it.item_type == 'story')} BD à indexer.")
 
-    # 6. Détection systématique du crayonné / bozzetto de couverture ("Prima della copertina")
-    cover_sketch_p = None
-    for p_chk in range(4, min(9, total_pages + 1)):
-        p_txt = " ".join(page_lines.get(p_chk, [])).lower()
-        if re.search(r"prima\s+della\s+copertina|bozzetto(?:\s+di|\s+della)?\s+copertina|crayonné(?:\s+de\s+(?:la\s+)?)?couverture", p_txt):
-            cover_sketch_p = p_chk
-            # Extraire l'artiste s'il est mentionné ("Prima della copertina di ANDREA FRECCERO")
-            m_art = re.search(r"(?:di|par|by)\s+([A-Za-z\s]+?)(?:$|\n|\s+topolino|\s+disney)", p_txt, re.I)
-            sketch_art = c_art
-            if m_art:
-                cand_name = m_art.group(1).strip()
-                res = db.resolve_person(cand_name)
-                if res and res[0]:
-                    sketch_art = res[0]
-                    if not c_art:
-                        c_art = sketch_art
-
-            sc_code = cover_story_code or f"{db.cover_code_prefix(pub_code)} {issue_code}"
-            sketch_entry = DbiEntry(
-                entry_code=f"{issue_code}p{p_chk:03d}",
-                story_code=sc_code,
-                pages=1,
-                layout="i",
-                art=sketch_art or "AFr",
-                hero=c_hero or ("MM" if short_pub == "TL" else ""),
-                title="",
-            )
-            add_entry(sketch_entry, p_chk)
-            log_progress(f"[*] p.{p_chk} : crayonné de couverture détecté ({sc_code}) par {sketch_art or '?'}")
-            break
-
-    # 6c. Détection systématique de l'éditorial (page 4 ou 5)
-    editorial_p = None
-    for p_chk in range(4, min(7, total_pages + 1)):
-        p_txt = " ".join(page_lines.get(p_chk, []))
-        if re.search(r"\b(?:di\s+Alex\s+Bertani|editoriale|mot\s+du\s+r[ée]dacteur)\b", p_txt, re.I):
-            editorial_p = p_chk
-            ed_writer = "Alex Bertani"
-            m_ed_auth = re.search(r"\bdi\s+([A-Z][a-zà-ÿ]+(?:\s+[A-Z][a-zà-ÿ]+)+)", p_txt)
-            if m_ed_auth:
-                cand_auth = m_ed_auth.group(1).strip()
-                res_auth = db.resolve_person(cand_auth)
-                if res_auth:
-                    ed_writer = res_auth[1]
-            letter = chr(ord('A') + 2) # Qit/TL 3701C
-            ed_sc = f"Q{pub_code.split('/')[0]}/{issue_code}{letter}"
-            ed_entry = DbiEntry(
-                entry_code=f"{issue_code}p{p_chk:03d}",
-                story_code=ed_sc,
-                pages=1,
-                layout="a",
-                writ="",
-                art="",
-                hero="",
-                title="",
-                tags={"writ": ed_writer}
-            )
-            add_entry(ed_entry, p_chk)
-            log_progress(f"[*] p.{p_chk} : éditorial détecté ({ed_sc}) par {ed_writer}")
-            break
+    # 6. Crayonné / bozzetto de couverture & éditorial (spécialisations publication)
+    cover_sketch_p, editorial_p, c_art = apply_post_toc_hooks(
+        page_lines, total_pages, pub_code, short_pub, issue_code, cover_story_code, c_art, c_hero, db, add_entry, log_progress
+    )
 
     # 7. Process Sommario Stories & Articles using Splash Page Intelligence
-    log_progress("[*] 🎨 Analyse des histoires & inspection des pages de splash...")
+    log_progress("[*] Analyse des histoires & inspection des pages de splash...")
     lang = language(pub_code.split("/")[0])
     pub_titles = publication_titles(pub_code)
     skipped: List[str] = []
@@ -1250,6 +1077,12 @@ def generate_issue_dbi(
     total_items = len(sommario_items)
     locked_until_page = 0
 
+    pub_titles_plain = [(t, plain(t)) for t in pub_titles]
+    _pub_prefixes = [re.escape(t) for t in pub_titles if t and len(t) >= 3] + [
+        r"PICSOU", r"LE\s+JOURNAL\s+DE\s+MICKEY", r"TOPOLINO",
+    ]
+    _PUB_PREFIX_RE = re.compile(rf"^(?:{'|'.join(_pub_prefixes)})\s+(?=[A-ZÀ-Ÿ])", re.I)
+
     def reconcile_title(cand: str, p_titles: List[str], a_title: str) -> str:
         if not cand:
             return cand
@@ -1257,8 +1090,7 @@ def generate_issue_dbi(
         if not p_cand:
             return cand
         best_t, best_r = None, 0.0
-        for t in p_titles:
-            p_t = plain(t)
+        for t, p_t in pub_titles_plain:
             if p_t == p_cand:
                 return t
             r = difflib.SequenceMatcher(None, p_cand, p_t).ratio()
@@ -1348,25 +1180,20 @@ def generate_issue_dbi(
                 splash_info.get("writ") or splash_info.get("art") or splash_info.get("plot")
                 or it.writer or it.artist
             )
+            pc = (splash_info.get("printed_code") or "").strip()
             if splash_info.get("story_code"):
                 resolved_storycode = splash_info["story_code"]
-            elif splash_info.get("printed_code"):
-                resolved_storycode = db.find_story_by_printed_code(splash_info["printed_code"], cand_heroes, target_pages=item_pages)
-
-            # Déduction systématique globale pour les codes imprimés universels (Italie, Egmont, Pays-Bas, France)
-            pc = (splash_info.get("printed_code") or "").strip()
             if pc:
+                # Normalisation OCR des codes imprimés italiens (1P/lP/!P -> IP-) avant recherche en base
                 norm_pc = re.sub(r"^[1l|!]P\s*[-–]\s*", "IP-", pc)
                 m_pc = re.match(r"^IP-(\d+)-(\w+)$", norm_pc)
                 if m_pc:
                     norm_pc = f"IP-{m_pc.group(1)}-{m_pc.group(2)}"
-                    entry_tags["printedcode"] = norm_pc
-                    if not resolved_storycode:
+                entry_tags["printedcode"] = norm_pc
+                if not resolved_storycode:
+                    resolved_storycode = db.find_story_by_printed_code(norm_pc, cand_heroes, target_pages=item_pages)
+                    if not resolved_storycode and m_pc:
                         resolved_storycode = f"I TL {m_pc.group(1)}-{m_pc.group(2)}"
-                else:
-                    if not resolved_storycode:
-                        resolved_storycode = db.find_story_by_printed_code(pc, cand_heroes, target_pages=item_pages)
-                    entry_tags["printedcode"] = pc
 
             # Recherche intelligente par titre (exact ou approché / préfixe) dans la base Inducks
             skip_title_lookup = (
@@ -1751,7 +1578,7 @@ def generate_issue_dbi(
             if auto_desc and not entry_tags.get("desc") and is_comic_story and final_title:
                 from .story_describer import generate_story_description
                 end_p = min(total_pages, start_p + item_pages - 1)
-                d_en, d_it = generate_story_description(
+                d_en, d_local = generate_story_description(
                     title=final_title,
                     hero=entry_hero if 'entry_hero' in locals() else "",
                     characters=sorted(cand_heroes or []),
@@ -1762,8 +1589,9 @@ def generate_issue_dbi(
                 )
                 if d_en:
                     entry_tags["desc"] = d_en
-                if d_it and pub_code.startswith("it/"):
-                    entry_tags["desc-it"] = d_it
+                lang_short = lang.split("-")[0].lower()
+                if d_local and lang_short != "en":
+                    entry_tags[f"desc-{lang_short}"] = d_local
 
             # Ne pas émettre [plot:...] redondant quand identique au scénariste
             if entry_tags.get("plot") and entry_tags.get("plot") == entry_tags.get("writ"):
@@ -1772,23 +1600,10 @@ def generate_issue_dbi(
 
             # Nettoyer les reliquats OCR éventuels dans le titre
             if final_title:
-                final_title = re.sub(r"\b(?:UBRICHE|lino|ione!|es|NA|rade\.)\b", "", final_title, flags=re.I)
-                final_title = re.sub(r"\bI(['’])(?=[aeiouyàâäéèêëîïôöùûüœh])", r"l\1", final_title)
-                final_title = re.sub(r"\bil\s+(lumin|lustr)", r"il\1", final_title, flags=re.I)
-                final_title = re.sub(r"^(?:PICSOU|LE\s+JOURNAL\s+DE\s+MICKEY|TOPOLINO)\s+(?=[A-ZÀ-Ÿ])", "", final_title, flags=re.I)
-                if lang == "it" and final_title.isupper():
-                    final_title = re.sub(r"\b(PAPERINO|TOPOLINO|PIPPO|PLUTO|ZIO\s+PAPERONE|CICCIO|GAMBADILEGNO)(E|ED)\b", r"\1 \2", final_title)
-                    final_title = re.sub(r"\b(E|ED)\s*(L'|L’)", r"\1 \2", final_title)
-                    final_title = re.sub(r"\b(LA|IL|LO|I|GLI|LE|DEL|DELLA|DELLO|DEGLI|DELLE|UN|UNA|UNO)(?=[A-ZÀ-Ÿ]{3,})", r"\1 ", final_title)
-                    final_title = re.sub(r"\bil\s+(lumin|lustr)", r"il\1", final_title, flags=re.I)
-                final_title = re.sub(r"(UTENSILE)(TRADITORE)", r"\1 \2", final_title, flags=re.I)
-                final_title = re.sub(r"(MISSIONE)(BRITANNICA)", r"\1 \2", final_title, flags=re.I)
-                final_title = re.sub(r"\s+\b(?:da|di|per|in|con|su|tra|fra|e|ed|a)\b\s*$", "", final_title, flags=re.I)
+                final_title = _PUB_PREFIX_RE.sub("", final_title)
                 final_title = re.sub(r"\s+", " ", final_title).strip()
                 if final_title.isupper():
-                    final_title = final_title.title()
-                    final_title = re.sub(r"\b(E|Ed|Di|Del|Della|Dello|Degli|Delle|Il|La|Lo|I|Gli|Le|Un|Una|Uno|In|Con|Per|Su|Tra|Fra)\b",
-                                         lambda m: m.group(1).lower() if m.start() > 0 else m.group(1), final_title)
+                    final_title = restore_title(final_title, lang) or final_title.title()
 
             sample_measure = lambda: story_tiers([archive.get_page_bytes(p - 1) for p in range(start_p, min(total_pages, start_p + min(item_pages, 5)))])
 
@@ -1824,7 +1639,7 @@ def generate_issue_dbi(
 
             # Si aucune histoire BD identifiée (pas de code, pas de crédit BD) et mise en page article/jeu -> filtrer non-Disney
             if not resolved_storycode and not pc and not has_comic_credits and final_layout in ("", "1", "a", "g"):
-                if not is_disney_article(final_title, page_lines.get(start_p, []), entry_tags, start_p, final_pages, sommario_items):
+                if not is_disney_content(kind="article", title=final_title, page_lines=page_lines.get(start_p, []), entry_tags=entry_tags)[0]:
                     log_progress(f"  [i] Article non-Disney ignoré : p.{start_p:03d} « {final_title} »")
                     continue
                 letter = chr(ord('A') + article_letter_idx)
@@ -1895,24 +1710,14 @@ def generate_issue_dbi(
                 entry_tags.pop("plot", None)
                 entry_tags.pop("xapp", None)
             else:
-                title_up = f"{final_title or ''} {it.title or ''} {entry_tags.get('ser', '')}".upper()
-                if any(k in title_up for k in ["P.D.P.", "P. D. P.", "PAPERON", "ZIO PAPERONE"]):
-                    hero_code = "US"
-                elif "CICCIO" in title_up:
-                    hero_code = "GU"
-                elif any(k in title_up for k in ["GAMBADILEGNO", "CAMBADILEGNO"]):
-                    hero_code = "PE"
-                elif any(k in title_up for k in ["PAPERINO", "PAPERINIK"]):
-                    hero_code = "DD"
-                elif "PAPEROGA" in title_up:
-                    hero_code = "FE"
-                elif "PIPPO" in title_up:
-                    hero_code = "GO"
-                elif "TERRAVENTO" in title_up:
-                    hero_code = "--"
+                from .character_detector import detect_characters_for_story, match_character
+
+                title_ctx = f"{final_title or ''} {it.title or ''} {entry_tags.get('ser', '')}".strip()
+                if not hero_code and title_ctx:
+                    _, title_hero = match_character(title_ctx, langs=(lang, "*"), db=db)
+                    hero_code = title_hero or db.resolve_hero(title_ctx, lang) or hero_code
 
                 # Détection automatique des apparitions de personnages (xapp) et héros par l'OCR des dialogues
-                from .character_detector import detect_characters_for_story
                 det_hero, det_xapp = detect_characters_for_story(
                     page_lines, start_p, final_pages,
                     lang=pub_code.split("/")[0],
@@ -1958,41 +1763,29 @@ def generate_issue_dbi(
                         entry_tags["xapp"] = ",".join(curr)
 
         elif it.item_type == "game":
-            c_key = pub_code.split("/")[0].lower()
-            default_game_title = {
-                "fr": "Jeux", "be": "Jeux", "ch": "Jeux", "ca": "Games",
-                "it": "Giochi",
-                "en": "Games", "us": "Games", "uk": "Games", "au": "Games", "nz": "Games", "ie": "Games", "in": "Games",
-                "de": "Rätsel", "at": "Rätsel",
-                "es": "Juegos", "ar": "Juegos", "mx": "Juegos", "cl": "Juegos", "co": "Juegos", "pe": "Juegos", "uy": "Juegos", "ve": "Juegos",
-                "pt": "Jogos", "br": "Jogos",
-                "nl": "Spelletjes",
-                "dk": "Opgaver", "se": "Pyssel", "no": "Oppgaver", "fi": "Tehtävät",
-                "pl": "Zagadki", "cz": "Hádanky", "hu": "Rejtvények", "ro": "Jocuri",
-                "gr": "Παιχνίδια", "ru": "Игры", "id": "Permainan", "vn": "Trò chơi",
-            }.get(c_key, "Games")
-            generic_game_headers = {"jeu", "jeux", "les jeux", "giochi", "games", "rätsel", "juegos", "jogos", "spelletjes", "quiz"}
+            default_game_title = _DEFAULT_GAME_TITLE_BY_LANG.get(lang.split("-")[0], "Games")
             game_title = colophon_game_titles.get(start_p, "")
-            if not game_title and it.title and it.title.strip().lower() not in generic_game_headers:
+            if not game_title and it.title and it.title.strip().lower() not in _GENERIC_GAME_HEADERS:
                 cand_it = it.title.strip(" -–:,.")
                 if 4 <= len(cand_it) <= 70:
                     game_title = cand_it
             if not game_title:
+                pub_lows = tuple(t.lower() for t in pub_titles if t and len(t) >= 4)
                 for gl in page_lines.get(start_p, [])[:8]:
                     gl_clean = gl.strip(" '\"-–:,.")
                     gl_low = gl_clean.lower()
-                    if not gl_clean or gl_low in generic_game_headers:
+                    if not gl_clean or gl_low in _GENERIC_GAME_HEADERS:
                         continue
                     if re.match(r"^(?:p(?:age)?\.?\s*)?\d{1,3}$", gl_low):
                         continue
-                    if any(kw in gl_low for kw in ("©", "disney", "solution", "soluzioni", "journal de mickey", "topolino")):
+                    if any(kw in gl_low for kw in ("©", "disney", "solution", "soluzioni", *pub_lows)):
                         continue
                     if 6 <= len(gl_clean) <= 70 and 2 <= len(gl_clean.split()) <= 12 and not re.search(r"[;]|^\d+[.)]", gl_clean):
                         game_title = restore_title(gl_clean, lang) or gl_clean
                         break
             if not game_title:
                 game_title = default_game_title
-            if not is_disney_article(game_title, page_lines.get(start_p, []), entry_tags, start_p, 1, sommario_items):
+            if not is_disney_content(kind="game", title=game_title, page_lines=page_lines.get(start_p, []), entry_tags=entry_tags)[0]:
                 log_progress(f"  [i] Page jeu/rubrique non-Disney ignorée : p.{start_p:03d} « {game_title} »")
                 continue
             prev_e = issue.entries[-1] if issue.entries else None
@@ -2170,66 +1963,93 @@ def generate_issue_dbi(
         article_letter_idx = gap_letter_idx
         log_progress(f"  [+] p.{gap_page:03d} : article intercalé détecté — « {gap_entry.title} » ({gap_entry.pages} p.)")
 
-    # 7. Check for Last Page Gag (Topolino 162)
-    if short_pub == "TL" and total_pages >= 162:
-        last_gag_p = 162
-        last_gag_bytes = archive.get_page_bytes(last_gag_p - 1)
-        last_splash = extract_splash_info(last_gag_bytes, last_gag_p, db)
-        if last_splash.get("story_code") or last_splash.get("printed_code"):
-            sc = last_splash.get("story_code") or f"I {short_pub} {issue_num}-01"
-            det = db.get_story_details(sc)
-            xapp_g = det["xapp"]
-            if not xapp_g:
-                chars_g = detect_gag_characters(page_lines.get(last_gag_p, []))
-                if chars_g:
-                    xapp_g = ",".join(chars_g)
+    # 7. Gag de dernière page BD (spécialisation publication)
+    detect_last_page_gag(
+        archive, issue, page_lines, total_pages, pub_code, short_pub, issue_num, lang, db, detect_gag_characters, add_entry
+    )
 
-            # Détection automatique de la série et du titre du gag
-            from .series_detector import detect_series_in_lines, split_series_and_title
-            ser_found, ep_cand = detect_series_in_lines(page_lines.get(last_gag_p, []), country="it")
-            if not ser_found and last_splash.get("title"):
-                ser_found, ep_cand = split_series_and_title(last_splash["title"], country="it")
+    return _finalize_and_export_issue(
+        issue=issue,
+        ref_issue=ref_issue,
+        entry_pages=entry_pages,
+        page_lines=page_lines,
+        cover_bytes=cover_bytes,
+        cover_entry=cover_entry,
+        archive=archive,
+        archive_path=archive_path,
+        db=db,
+        pub_code=pub_code,
+        issue_num=issue_num,
+        issue_code=issue_code,
+        total_pages=total_pages,
+        index_style=index_style,
+        mode_audit=mode_audit,
+        output_dir=output_dir,
+        check=check,
+    )
 
-            gag_title = ep_cand or last_splash.get("title") or ""
-            if gag_title and ser_found:
-                gag_title = re.sub(re.escape(ser_found) + r"\s*[:\-\s]\s*", "", gag_title, flags=re.I).strip()
 
-            # Si l'entrée existe déjà dans issue.entries (créée par sommaire), la rectifier
-            existing_gag = next((e for e in issue.entries if e.entry_code.endswith(f"p{last_gag_p:03d}")), None)
-            if existing_gag:
-                existing_gag.pages = 1
-                if not existing_gag.story_code or existing_gag.story_code.endswith("-?"):
-                    existing_gag.story_code = sc
-                if not existing_gag.hero or existing_gag.hero == "MM":
-                    existing_gag.hero = det["hero"] or ("US" if "deposito" in (ser_found or "").lower() else "")
-                if xapp_g and not existing_gag.tags.get("xapp"):
-                    existing_gag.tags["xapp"] = xapp_g
-                if ser_found and "ser" not in existing_gag.tags:
-                    existing_gag.tags["ser"] = ser_found
-                if gag_title and (not existing_gag.title or existing_gag.title.lower() == (ser_found or "").lower()):
-                    existing_gag.title = gag_title
-            else:
-                gag_tags = {"xapp": xapp_g} if xapp_g else {}
-                if ser_found:
-                    gag_tags["ser"] = ser_found
-                gag_entry = DbiEntry(
-                    entry_code=f"{short_pub} {issue_num}p{last_gag_p:03d}",
-                    story_code=sc,
-                    pages=1,
-                    layout="3",
-                    plot=det["plot"] or last_splash.get("plot", ""),
-                    writ=det["writ"] or last_splash.get("writ", ""),
-                    art=det["art"] or last_splash.get("art", ""),
-                    hero=det["hero"] or ("US" if "deposito" in (ser_found or "").lower() else "DD"),
-                    title=gag_title,
-                    tags=gag_tags
-                )
-                add_entry(gag_entry, last_gag_p)
+def _print_audit_comparison(
+    issue: DbiIssue,
+    ref_issue: DbiIssue,
+    pub_code: str,
+    issue_num: str,
+    total_pages: int,
+    dim_bar: str,
+    sub_bar: str,
+) -> None:
+    """Affiche le comparatif détaillé entre l'index généré et la référence Inducks."""
+    print(f"\n{dim_bar}", flush=True)
+    print(paint_line("  [*] 🔍 AUDIT COMPARATIF vs INDUCKS OFFICIEL"), flush=True)
+    print(f"{dim_bar}", flush=True)
+    print(paint_line(f"  [i] Publication : {pub_code} #{issue_num}"), flush=True)
+    print(paint_line(f"  [i] Pages Scan : {total_pages} | Pages Inducks : {ref_issue.pages}"), flush=True)
+    print(paint_line(f"  [i] Entrées Détectées : {len(issue.entries)} | Entrées Officielles : {len(ref_issue.entries)}"), flush=True)
+    print(sub_bar, flush=True)
 
-    # Titre de la couverture (xe10 : le texte marquant d'une couverture est son titre) : celui de
-    # l'histoire qu'elle annonce, retrouvé en logo sur la page de début de l'histoire. Il sert
-    # aussi de titre à cette histoire quand seul le sommaire en donnait un (« Mickey »).
-    cover_text = " ".join(run_ocr_on_pil(Image.open(io.BytesIO(cover_bytes)), max_dim=1875, lang=issue_ocr_lang))
+    ref_by_code = {e.entry_code: e for e in ref_issue.entries}
+    matched = 0
+    for e in issue.entries:
+        ref_e = ref_by_code.get(e.entry_code)
+        if ref_e:
+            sc_match = "✓" if ref_e.story_code == e.story_code else "≠"
+            log_progress(
+                f"  [{sc_match}] {e.entry_code}: scan={e.story_code} ({e.pages}p) | ref={ref_e.story_code} ({ref_e.pages}p)",
+                kind="ok" if sc_match == "✓" else "warn",
+            )
+            if sc_match == "✓":
+                matched += 1
+        else:
+            log_progress(f"  [+] {e.entry_code}: scan={e.story_code} ({e.pages}p) (absent de la référence)", kind="warn")
+    score = (matched / max(1, len(issue.entries))) * 100
+    print(sub_bar, flush=True)
+    match_tag = "[CERTIFIÉ]" if score >= 90 else "[!]"
+    log_progress(f"  {match_tag} Taux de concordance des codes d'histoires : {score:.1f}%")
+    print(f"{dim_bar}\n", flush=True)
+
+
+def _finalize_and_export_issue(
+    issue: DbiIssue,
+    ref_issue: Optional[DbiIssue],
+    entry_pages: List[int],
+    page_lines: Dict[int, List[str]],
+    cover_bytes: bytes,
+    cover_entry: DbiEntry,
+    archive: LazyArchive,
+    archive_path: str,
+    db: InducksDb,
+    pub_code: str,
+    issue_num: str,
+    issue_code: str,
+    total_pages: int,
+    index_style: str,
+    mode_audit: bool,
+    output_dir: Optional[str],
+    check: bool,
+) -> Tuple[DbiIssue, str, str]:
+    """Finalise la couverture, attribue les codes d'entrée, exporte .dbi/.json/.fsb/.dbs et lance Dizni."""
+    # Titre de la couverture (xe10) : retrouvé en logo sur la page de début de l'histoire annoncée.
+    cover_text = " ".join(run_ocr_on_pil(Image.open(io.BytesIO(cover_bytes)), max_dim=1875, lang=pub_code.split("/")[0].lower()))
     best_entry, best_title = None, ""
     for entry, page in zip(issue.entries[1:], entry_pages[1:]):
         found = logo_title(page_lines.get(page, []), cover_text)
@@ -2242,17 +2062,15 @@ def generate_issue_dbi(
             best_entry.title = best_title
         log_progress(f"[*] Titre de la couverture : {best_title}")
 
-    # Couverture reprise d'un autre numéro (fréquent en poche : LTB 610a = D 28817) : retrouvée
-    # par l'image parmi les couvertures des numéros qui publient les mêmes histoires (inducks-dbi).
-    reprint = image_story_code(db, "cover", cover_bytes, [e.story_code for e in issue.entries[1:]],
-                               f"{pub_code.split('/')[0]}/{issue_code}")
+    reprint = image_story_code(
+        db, "cover", cover_bytes, [e.story_code for e in issue.entries[1:]], f"{pub_code.split('/')[0]}/{issue_code}"
+    )
     if reprint:
         cover_entry.story_code = reprint
         details = db.get_story_details(reprint)
         cover_entry.art, cover_entry.hero = details["art"] or cover_entry.art, details["hero"] or cover_entry.hero
 
-    # Liaison xref automatique Couverture <-> Histoire (Bolderbast xe21 / Inducks) :
-    # Si la couverture n'a pas son propre code d'illustration dans Inducks et que son titre correspond à une histoire intérieure
+    # Liaison xref automatique Couverture <-> Histoire (Bolderbast xe21 / Inducks)
     if cover_entry and not cover_entry.story_code and cover_entry.title:
         c_title_norm = plain(cover_entry.title).strip().lower()
         for e in issue.entries[1:]:
@@ -2262,18 +2080,17 @@ def generate_issue_dbi(
                     cover_entry.tags["xref"] = f"{e.story_code}(cover)"
                     break
 
-    # Enrichir et compléter avec les données de l'index pré-indexé ou officiel Inducks
     if ref_issue and ref_issue.entries:
         enrich_entries_from_reference(issue, ref_issue, db, entry_pages, pub_code)
 
-    # 8. Codes d'entrée selon le style d'index, entrées dans l'ordre des pages (pour les deux
-    # styles, c'est aussi l'ordre ASCII des codes exigé par Bolderbast).
     inducks_pages = inducks_page_count(db, pub_code, issue_num, ref_issue)
     chosen_style = resolve_index_style(index_style, inducks_pages, total_pages)
     if index_style == "auto":
         known = f"{inducks_pages} pages selon Inducks" if inducks_pages else "nombre de pages inconnu d'Inducks"
-        log_progress(f"[*] Index des entrées : {'pagination' if chosen_style == 'pagination' else 'lettres'} "
-                     f"(archive {total_pages} pages, {known})")
+        log_progress(
+            f"[*] Index des entrées : {'pagination' if chosen_style == 'pagination' else 'lettres'} "
+            f"(archive {total_pages} pages, {known})"
+        )
     assign_entry_codes(issue.entries, entry_pages, issue_code, total_pages, chosen_style)
 
     dim_bar = (STYLES["dim"] + "=" * 55 + RESET) if color_enabled() else "=" * 55
@@ -2284,35 +2101,9 @@ def generate_issue_dbi(
     print(colorize_dbi(issue.format_dbi().strip()), flush=True)
     print(f"{dim_bar}\n", flush=True)
 
-    # 9. Audit Comparison against Inducks reference if --audit is active
     if mode_audit and ref_issue:
-        print(f"\n{dim_bar}", flush=True)
-        print(paint_line("  [*] 🔍 AUDIT COMPARATIF vs INDUCKS OFFICIEL"), flush=True)
-        print(f"{dim_bar}", flush=True)
-        print(paint_line(f"  [i] Publication : {pub_code} #{issue_num}"), flush=True)
-        print(paint_line(f"  [i] Pages Scan : {total_pages} | Pages Inducks : {ref_issue.pages}"), flush=True)
-        print(paint_line(f"  [i] Entrées Détectées : {len(issue.entries)} | Entrées Officielles : {len(ref_issue.entries)}"), flush=True)
-        print(sub_bar, flush=True)
-        
-        ref_by_code = {e.entry_code: e for e in ref_issue.entries}
-        matched = 0
-        for e in issue.entries:
-            ref_e = ref_by_code.get(e.entry_code)
-            if ref_e:
-                sc_match = "✓" if ref_e.story_code == e.story_code else "≠"
-                log_progress(f"  [{sc_match}] {e.entry_code}: scan={e.story_code} ({e.pages}p) | ref={ref_e.story_code} ({ref_e.pages}p)",
-                             kind="ok" if sc_match == "✓" else "warn")
-                if sc_match == "✓":
-                    matched += 1
-            else:
-                log_progress(f"  [+] {e.entry_code}: scan={e.story_code} ({e.pages}p) (absent de la référence)", kind="warn")
-        score = (matched / max(1, len(issue.entries))) * 100
-        print(sub_bar, flush=True)
-        match_tag = "[CERTIFIÉ]" if score >= 90 else "[!]"
-        log_progress(f"  {match_tag} Taux de concordance des codes d'histoires : {score:.1f}%")
-        print(f"{dim_bar}\n", flush=True)
+        _print_audit_comparison(issue, ref_issue, pub_code, issue_num, total_pages, dim_bar, sub_bar)
 
-    # 10. Render Outputs
     log_progress("[5/5] ⚙️ Formatage Bolderbast 52 colonnes & DuMILi JSON...")
     dbi_text = issue.format_dbi()
     dumili_json = issue.to_dumili_json()
@@ -2328,14 +2119,12 @@ def generate_issue_dbi(
 
     with open(dbi_path, "w", encoding="utf-8") as f:
         f.write(dbi_text)
-
     with open(json_path, "w", encoding="utf-8") as f:
         f.write(dumili_json)
 
     log_progress(f"\n[SUCCÈS] Fichier Inducks .dbi généré -> {dbi_path}")
     log_progress(f"[SUCCÈS] Payload DuMILi JSON généré -> {json_path}")
 
-    # 11. Export Inédit Stories (.fsb / .dbs)
     from .story_exporter import export_inedits_for_issue
     exported_inedits = export_inedits_for_issue(
         issue=issue,
@@ -2398,7 +2187,7 @@ def run_dizni_check(dbi_path: str, country: str, full_audit: bool = False) -> No
     """Contrôle de l'index par Dizni (SVN Inducks local).
     Par défaut : validation instantanée (< 1s via `dizni -xuc`).
     Si full_audit=True (--audit) : benchmark différentiel sur tout le SVN (~4 min)."""
-    import dizni_check
+    from . import dizni_check
     if full_audit:
         log_progress("\n[*] Audit comparatif complet Dizni (SVN complet, ~4 min)…")
         try:

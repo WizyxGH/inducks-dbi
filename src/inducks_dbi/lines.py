@@ -232,3 +232,9 @@ def format_entry(entry: Dict[str, str | int]) -> str:
 
     rest = " ".join(filter(None, [title, tag_str]))
     return f"{prefix}{rest}".rstrip() if rest else prefix.rstrip()
+
+
+def page_suffix(page: int, total_pages: int, sub_letter: str = "") -> str:
+    """Génère le suffixe paginé Bolderbast (p01..p99 si <= 99 pages, sinon p001..p999)."""
+    digits = 2 if total_pages <= 99 else 3
+    return f"p{page:0{digits}d}{sub_letter}"
