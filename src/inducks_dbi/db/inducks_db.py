@@ -122,7 +122,8 @@ class InducksDb:
         # Exclude brand/role noise keywords
         noise_words = {
             "color", "colore", "colori", "colors", "colours", "comics",
-            "disegni", "soggetto", "sceneggiatura", "chine", "testi", "script", "story",
+            "disegni", "soggetto", "sceneggiatura", "chine", "e chine", "inchiostri", "inchiostro",
+            "matite", "supervisione", "lettering", "testi", "script", "story",
             "disney", "walt", "waltdisney", "panini", "topolino", "via", "scan", "scanlations"
         }
         if clean_name.lower() in noise_words:
@@ -182,7 +183,7 @@ class InducksDb:
                             return cand
 
             # Abbreviated match: "A. Sisti" -> '% Sisti', ranked by Inducks credits count
-            if len(first_name) == 1:
+            if len(first_name) == 1 and first_name.lower() not in {"e", "a", "i", "o", "u", "y"}:
                 init_rows = [r for r in cands if plain((r[1] or "").split()[-1]).lower() == p_last
                              and plain((r[1] or "")).lower().startswith(p_first)]
                 if len(init_rows) == 1:
@@ -1000,7 +1001,7 @@ class InducksDb:
             rows = cur.execute("SELECT charactercode, charactername FROM characters WHERE lang = ?", (lang,)).fetchall()
             hero_candidates = []
             for code, name in rows:
-                if code in ("Walt Disney", "Disney", "Panini", "--") or counts.get(code, 0) < 1:
+                if code in ("Walt Disney", "Disney", "Panini", "--") or counts.get(code, 0) < 1 or len(name.strip()) < 2:
                     continue
                 nw = set(re.findall(r"[a-z]+", plain(name)))
                 snw = nw - STOPWORDS

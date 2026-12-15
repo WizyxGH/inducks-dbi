@@ -3,6 +3,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List
 
+from .headers import format_h2_header, format_h3_header, format_header_issue_code
+
 
 @dataclass
 class DbiEntry:
@@ -154,45 +156,27 @@ class DbiIssue:
             if m:
                 code = m.group(1)
         if not code:
-            code = f"{pub} {self.issue_number.strip()}"
+            return format_header_issue_code(self.publication_code, self.issue_number)
         return code[:12].ljust(12)
 
     def format_dbi(self) -> str:
         """Renders the complete Inducks .dbi text."""
-        pub = self.publication_code.split("/")[-1].strip()
         hcode = self.header_issue_code()
 
         lines = []
 
-        # h2 line (new publication or subseries)
         if self.is_new_publication:
-            h2_code = pub[:12].ljust(12)
-            h2_title = f" {self.publication_title}".rstrip() if self.publication_title else ""
-            h2_tags = []
-            if self.publisher:
-                h2_tags.append(f"[publisher:{self.publisher}]")
-            h2_tag_str = f" {' '.join(h2_tags)}" if h2_tags else ""
-            lines.append(f"{h2_code} h2{h2_title}{h2_tag_str}")
+            lines.append(format_h2_header(self.publication_code, self.publication_title, self.publisher))
 
-        # h3 line (xh7111): 'h' at col 14, level at 15, title then fields from col 17.
-        # Official field order: issdate, price, inx, pages.
-        tags = []
-        if self.issue_date:
-            tags.append(f"[issdate:{self.issue_date}]")
-        if self.price:
-            tags.append(f"[price:{self.price}]")
-        if self.indexer:
-            tags.append(f"[inx:{self.indexer}]")
-        if self.pages:
-            tags.append(f"[pages:{self.pages}]")
-        if self.comment:
-            tags.append(f"[{self.comment}]")
-
-        tag_line = " ".join(tags)
-        ititle = f" {self.issue_title}" if self.issue_title else ""
-        header_line = f"{hcode} h3{ititle} {tag_line}".rstrip() if tag_line else f"{hcode} h3{ititle}".rstrip()
-
-        lines.append(header_line)
+        lines.append(format_h3_header(
+            hcode=hcode,
+            issue_title=self.issue_title,
+            issue_date=self.issue_date,
+            price=self.price,
+            indexer=self.indexer,
+            pages=self.pages,
+            comment=self.comment,
+        ))
         for e in self.entries:
             lines.append(e.format_dbi())
 

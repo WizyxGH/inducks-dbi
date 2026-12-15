@@ -5,6 +5,17 @@ from PIL import Image
 from .ocr_engine import run_ocr_on_pil
 from ..db.inducks_db import InducksDb
 from ..accents import fuzzy_ratio, packed
+from .credits import (
+    CREDIT_LINE,
+    CREDIT_ROLES,
+    _assign_role_creators,
+    _clean_author_field,
+    _extract_authors_into_result,
+    extract_translator,
+    parse_credits,
+    resolve_creator_names,
+    resolve_creators,
+)
 
 _AUTHOR_STOP_RE = re.compile(
     r"(?:\b|[-–—]\s*)(?:"
@@ -36,30 +47,6 @@ _CREDIT_NOISE_TITLE_RE = re.compile(
     re.I,
 )
 _PUB_PROV_CACHE: Dict[int, Optional[re.Pattern]] = {}
-
-
-def _get_pub_prov_regex(db: Optional[InducksDb]) -> Optional[re.Pattern]:
-    if not db:
-        return None
-    key = id(db)
-    if key in _PUB_PROV_CACHE:
-        return _PUB_PROV_CACHE[key]
-    pat = None
-    try:
-        rows = db._get_conn().execute(
-            "SELECT DISTINCT title FROM publications WHERE LENGTH(title) >= 6 LIMIT 400"
-        ).fetchall()
-        terms = [re.escape(r[0].strip()) for r in rows if r and r[0] and len(r[0].strip()) >= 6]
-        off = db.get_official_conn()
-        if off and off.execute("SELECT 1 FROM sqlite_master WHERE name='inducks_country'").fetchone():
-            c_rows = off.execute("SELECT DISTINCT countryname FROM inducks_country WHERE LENGTH(countryname) >= 4").fetchall()
-            terms.extend(re.escape(r[0].strip()) for r in c_rows if r and r[0] and len(r[0].strip()) >= 4)
-        if terms:
-            pat = re.compile(rf"\s*[-–—:,]\s*(?:{'|'.join(terms)})\b", re.I)
-    except Exception:
-        pass
-    _PUB_PROV_CACHE[key] = pat
-    return pat
 
 
 def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str, str]:
@@ -185,85 +172,6 @@ def _resolve_storycode_from_printed(printed_code: str, lines: List[str], db: Ind
     return db.find_story_by_printed_code(printed_code, heroes) or ""
 
 
-def _clean_author_field(raw_text: str, db: Optional[InducksDb]) -> str:
-    """Clean an OCR author field (attached role labels, provenance, studios, noise)."""
-    if not raw_text:
-        return ""
-    m = _AUTHOR_STOP_RE.search(raw_text)
-    if m:
-        raw_text = raw_text[:m.start()]
-    m_prov = _AUTHOR_PROV_RE.search(raw_text)
-    if m_prov:
-        raw_text = raw_text[:m_prov.start()]
-    pub_prov_re = _get_pub_prov_regex(db)
-    if pub_prov_re:
-        m_pub = pub_prov_re.search(raw_text)
-        if m_pub:
-            raw_text = raw_text[:m_pub.start()]
-    raw_text = _AUTHOR_STUDIO_RE.sub("", raw_text)
-    raw_text = _AUTHOR_UNCLOSED_PAREN_RE.sub("", raw_text)
-    raw_text = _AUTHOR_CONTACTS_RE.sub("", raw_text)
-    raw_text = _AUTHOR_PREFIX_RE.sub("", raw_text.strip())
-    return raw_text.strip(" -–:,.")
-
-
-def _assign_role_creators(result: Dict[str, any], role: str, names: List[str], db: InducksDb) -> None:
-    """Resolve Inducks codes/names for an author list and populate fixed column or tag."""
-    codes: List[str] = []
-    fulls: List[str] = []
-    for name in names:
-        res = db.resolve_person(name)
-        if res and len(res[0]) <= 4 and res[0] != res[1] and not res[0].isdigit():
-            codes.append(res[0])
-        else:
-            fulls.append(res[1] if res else name)
-    if codes and not fulls:
-        result[role] = ",".join(codes)
-        result["tags"].pop(role, None)
-    elif codes or fulls:
-        result[role] = "->"
-        result["tags"][role] = ",".join(codes + fulls)
-
-
-def _extract_authors_into_result(full_text: str, result: Dict[str, any], db: InducksDb) -> None:
-    """Extract plot/writer, artist, and colorist from OCR text."""
-    m_writ = re.search(
-        r"\b(?:soggetto\s+e\s+sceneggiatura|testi(?:\s+e\s+disegni)?|sceneggiatura|sc[ée]nario(?:\s+(?:et|&)\s+dessins?)?|scenario|texte(?:\s+(?:et|&)\s+dessins?)?|text|story)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
-        full_text,
-        re.IGNORECASE,
-    )
-    if m_writ:
-        w_raw = _clean_author_field(m_writ.group(1), db)
-        w_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", w_raw) if x.strip()]
-        _assign_role_creators(result, "writ", w_names, db)
-        if re.search(r"\bsoggetto\b", m_writ.group(0), re.IGNORECASE):
-            _assign_role_creators(result, "plot", w_names, db)
-        if re.search(r"(?:dessins?|disegni)\b", m_writ.group(0), re.IGNORECASE):
-            _assign_role_creators(result, "art", w_names, db)
-
-    m_art = re.search(
-        r"\b(?:disegni(?:\s+e\s+(?:supervisione\s+colori|chine?|inchiostr\w*|matite))?|chine|dessins?(?:\s+et\s+encrage)?|art|pencils|zeichnungen)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
-        full_text,
-        re.IGNORECASE,
-    )
-    if m_art:
-        a_raw = _clean_author_field(m_art.group(1), db)
-        if a_raw and not _SCAN_NOISE_RE.search(a_raw):
-            a_names = [x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", a_raw) if x.strip()]
-            _assign_role_creators(result, "art", a_names, db)
-
-    m_col = re.search(
-        r"(?<!supervisione\s)\b(?:color[ei]|colours?|colors?)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
-        full_text,
-        re.IGNORECASE,
-    )
-    if m_col:
-        c_name = _clean_author_field(m_col.group(1), db)
-        if c_name and not _SCAN_NOISE_RE.search(c_name):
-            c_res = db.resolve_person(c_name)
-            result["tags"]["col"] = c_res[1] if c_res else c_name
-
-
 def _extract_printed_title(lines: List[str]) -> str:
     """Extract printed title at top of page using layout conventions."""
     # A) Line preceding a translator credit
@@ -354,7 +262,12 @@ def _extract_printed_title(lines: List[str]) -> str:
             uc_cands.append(lc)
     if uc_cands:
         cand = " ".join(uc_cands).strip()
-        if len(cand) <= 35 and len(cand.split()) <= 5 and not any(len(w) > 18 for w in cand.split()):
+        if (
+            len(cand) <= 35
+            and len(cand.split()) <= 5
+            and not any(len(w) > 18 for w in cand.split())
+            and not re.match(r"^(?:walt\s*disne[yp]|disne[yp])$", cand, re.I)
+        ):
             return cand.title()
 
     return ""
@@ -454,54 +367,6 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
     return result
 
 
-def extract_translator(lines: List[str], db: Optional[InducksDb] = None) -> Optional[str]:
-    """
-    Extracts translator credit across international conventions:
-    Vietnamese: 'Ngui dichVAN THANG', 'Nguoi dich DONG QUYNH', 'Nguidich VIETDUNG'
-    Indonesian: 'Penerjemah: Bambang', 'Alih Bahasa: ...'
-    European: 'Traduction : ...', 'Traduzione: ...', 'Translation: ...', 'Übersetzung: ...'
-    """
-    for line in lines:
-        l_clean = line.strip()
-
-        # Vietnamese: 'Nguoi dich', 'Ngui dich', 'Nguidich', 'Nguoidich'
-        m_vn = re.search(r"\b(?:ngu[oò]i\s*d[iì]ch|ngui\s*dich|nguidich|nguoidich|d[iì]ch)\s*[:\-]?\s*([A-Za-zÀ-ỹ\s]+)", l_clean, re.I)
-        if m_vn:
-            raw = m_vn.group(1).strip()
-            # Stop before English speech bubble noise or punctuation
-            raw = re.split(r"[.?!:;,\(\)]|\b(?:huh|can't|look|folks)\b", raw, flags=re.I)[0].strip()
-            if 2 <= len(raw) <= 30 and not any(ch in raw for ch in ["©", "@"]):
-                clean_name = raw.title()
-                if db:
-                    res = db.resolve_person(clean_name)
-                    if res and res[1]:
-                        return res[1]
-                return clean_name
-
-        # Indonesian: 'Penerjemah', 'Alih Bahasa'
-        m_id = re.search(r"\b(?:penerjemah|alih\s+bahasa|terjemahan)\s*[:\-]?\s*([A-Za-z\s]+)", l_clean, re.I)
-        if m_id:
-            raw = m_id.group(1).strip()
-            raw = re.split(r"[.?!:;,]", raw)[0].strip()
-            if 2 <= len(raw) <= 30:
-                return raw.title()
-
-        # European: 'Traduction', 'Trad.', 'Traducteur', 'Traduzione', 'Translation', 'Uebersetzung'
-        m_eu = re.search(
-            r"\b(?:traduct[il]on|traduct(?:eur|rice)|trad\.?|traduzione|traducci[oó]n|tradu[cç][aã]o|translation|[uü]bersetzung|vertaling)\s*[:\-]\s*([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'.\-\s]{1,45})",
-            l_clean,
-            re.I,
-        )
-        if m_eu:
-            raw = m_eu.group(1).strip()
-            raw = _TRAD_PREFIX_RE.sub("", raw)
-            raw = re.split(r"[?!;,\n]|(?:\s+[-–—]\s+)|\s+(?:©|disney|sc[ée]nario|dessins?)\b", raw, flags=re.I)[0].strip(" -–:,.")
-            if 2 <= len(raw) <= 40 and "disney" not in raw.lower():
-                return raw
-
-    return None
-
-
 # Small credits printed along a panel or margin (often vertically), e.g.:
 # "© Disney - Scénario : J. Seppälä - Dessin : C. Campanario Pineda - Traduction : M. Pirus".
 CREDIT_ROLES = {
@@ -520,49 +385,6 @@ _EXPLICIT_CREDIT_SEP = re.compile(
     r"\b(?:" + "|".join(CREDIT_ROLES.values()) + r")\b\s*(?::|\b(?:di|de|by)\b)",
     re.I,
 )
-
-
-def parse_credits(lines: List[str]) -> Dict[str, List[str]]:
-    """Parse credits from a line ('© Disney - Scénario ... - Dessin ... - Traduction ...') into
-    a dict keyed by role (writ, plot, art, ink, col, trans) as printed."""
-    found: Dict[str, List[str]] = {}
-    for idx, line in enumerate(lines):
-        if not _ROLE.search(line):
-            continue
-        marks = list(_ROLE.finditer(line))
-        # Avoid speech-bubble false positives: require an explicit separator (':', 'di/de/by'),
-        # >= 2 roles on the line, or '© / disney'.
-        has_context = (
-            len(marks) >= 2
-            or bool(_EXPLICIT_CREDIT_SEP.search(line))
-            or bool(re.search(r"©|disney", line, re.I))
-        )
-        if not has_context:
-            continue
-        for n, m in enumerate(marks):
-            role = next(k for k, v in m.groupdict().items() if v)
-            end = marks[n + 1].start() if n + 1 < len(marks) else len(line)
-            names = line[m.end():end].strip(" -–:,.")
-            if role == "trans":
-                names = _TRAD_PREFIX_RE.sub("", names).strip(" -–:,.")
-            if not names and n == len(marks) - 1 and idx + 1 < len(lines):
-                nxt = lines[idx + 1].strip(" -–:,.")
-                if nxt and not _ROLE.search(nxt) and len(nxt.split()) <= 5 and not re.search(r"[?!]", nxt):
-                    names = nxt
-            cleaned_names = [
-                x.strip() for x in re.split(r"\s+(?:et|e|and|und|en|og|&)\s+|,", names)
-                if x.strip()
-                and len(x.strip()) >= 3
-                and len(x.strip().split()) <= 5
-                and not _SCAN_NOISE_RE.search(x)
-                and not re.search(r"[?!]|\b(?:sotocolor|gfb\s*comics)\b", x, re.I)
-            ]
-            if cleaned_names:
-                found.setdefault(role, []).extend(cleaned_names)
-    trans = extract_translator(lines)
-    if trans and "trans" not in found:
-        found["trans"] = [trans]
-    return found
 
 
 def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:

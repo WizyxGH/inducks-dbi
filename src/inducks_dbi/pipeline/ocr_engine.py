@@ -359,3 +359,27 @@ def ocr_bottom_margin(image_bytes: bytes, lang: Optional[str] = None) -> List[st
 def ocr_top_header(image_bytes: bytes, lang: Optional[str] = None) -> List[str]:
     """Targeted OCR on top 14% of the page."""
     return ocr_bytes_region(image_bytes, crop_ratio=(0.0, 0.0, 1.0, 0.14), lang=lang)
+
+
+def iter_margin_crops(
+    img: Image.Image,
+    include_bottom: bool = True,
+    include_top: bool = True,
+    include_right_plus90: bool = True,
+    side_ratio: float = 0.20,
+) -> List[Image.Image]:
+    """Return cropped/rotated margin bands (±90° for vertical text) for OCR fallback."""
+    w_px, h_px = img.size
+    if w_px < 100 or h_px < 100:
+        return []
+    crops: List[Image.Image] = []
+    if include_bottom:
+        crops.append(img.crop((0, int(h_px * 0.82), w_px, h_px)))
+    crops.append(img.crop((0, 0, int(w_px * side_ratio), h_px)).rotate(-90, expand=True))
+    crops.append(img.crop((0, 0, int(w_px * side_ratio), h_px)).rotate(90, expand=True))
+    crops.append(img.crop((int(w_px * (1.0 - side_ratio)), 0, w_px, h_px)).rotate(-90, expand=True))
+    if include_right_plus90:
+        crops.append(img.crop((int(w_px * (1.0 - side_ratio)), 0, w_px, h_px)).rotate(90, expand=True))
+    if include_top:
+        crops.append(img.crop((0, 0, w_px, int(h_px * 0.14))))
+    return crops

@@ -298,9 +298,10 @@ def classify_entry_type(
     if not has_story_code and not has_comic_credits and _GAME_KW_RE.search(ocr_top):
         return PageClassification(kind="game", pagel="g", tiers=0, brokpg="", confidence=0.88)
 
-    # 2. Text story ('t') or Article ('a') without multi-tier comic grid
-    is_multi_tier_comic = (st.tiers >= 2 and st.panel_count >= 3)
-    if not has_story_code and not has_comic_credits and not is_multi_tier_comic:
+    # 2. Text story ('t') or Article ('a'): prose-dense pages or small inset boxes (low panel area ratio)
+    is_multi_tier_comic = (st.tiers >= 2 and st.panel_count >= 3 and st.panel_area_ratio >= 0.45)
+    is_prose_heavy = (st.text_line_density >= 14 and st.panel_area_ratio < 0.50)
+    if not has_story_code and not has_comic_credits and (not is_multi_tier_comic or is_prose_heavy):
         # High density of horizontal text lines indicates an article or illustrated story
         if st.text_line_density >= 10 or (st.text_line_density >= 6 and _ARTICLE_KW_RE.search(ocr_txt)):
             if _TEXT_STORY_KW_RE.search(ocr_top):
@@ -359,6 +360,8 @@ def analyze_page_layout(image_bytes: bytes) -> Tuple[str, int]:
         if st.text_line_density >= 10:
             return ("a", 0)
         return ("1a" if st.panel_count == 1 else "i", 1)
+    if st.text_line_density >= 14 and st.panel_area_ratio < 0.50:
+        return ("a", 0)
     if 2 <= st.tiers <= 6:
         return (str(st.tiers), st.tiers)
     if st.tiers > 6:

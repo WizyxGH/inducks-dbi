@@ -152,6 +152,16 @@ def extract_date_from_text(text: str, filter_promo: bool = True) -> Optional[str
         if m_num:
             return f"{year}-{m_num}"
 
+    # 1b. Spaceless OCR date fallback (e.g. '17MAGGIO2023')
+    for m in re.finditer(r"(?<!\d)(\d{1,2})([A-Za-z]{3,12})((?:19|20)\d{2})(?!\d)", clean_text):
+        if is_promo_date(m.start()):
+            continue
+        day = int(m.group(1))
+        m_num = MONTHS_MAP.get(m.group(2).lower())
+        year = m.group(3)
+        if m_num and 1 <= day <= 31:
+            return f"{year}-{m_num}-{day:02d}"
+
     # 2. Strict Numeric format DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY
     for m_num in re.finditer(r"\b(\d{1,2})[-./](\d{1,2})[-./](\d{4})\b", text):
         if is_promo_date(m_num.start()):
@@ -191,16 +201,38 @@ def extract_date_from_text(text: str, filter_promo: bool = True) -> Optional[str
 
 
 _PRICE_TOKEN_RE = re.compile(r"(R\$|€|£|\$|đ|[A-Za-z]{2,4})")
-_RE_UK_PENCE = re.compile(r"\b([0-9]{1,2})\s*p\b", re.IGNORECASE)
-_RE_IDR = re.compile(r"\b(?:rp\.?|idr)\s*([0-9]{1,3}(?:[.,][0-9]{3})*|[0-9]{4,6})\b", re.IGNORECASE)
-_RE_VND = re.compile(r"(?:gi[aá]\s*:?\s*)?([0-9]{1,3}(?:\.[0-9]{3})+|[0-9]{4,6})\s*(?:đ|vnd|d)\b", re.IGNORECASE)
-_RE_EUR = re.compile(r"(?:€|eur)\s*([0-9]{1,3}[.,][0-9]{2})\b|\b([0-9]{1,3}[.,][0-9]{2})\s*(?:€|eur)", re.IGNORECASE)
-_RE_GBP = re.compile(r"£\s*([0-9]+[.,]?[0-9]*)")
-_RE_USD = re.compile(r"\$\s*([0-9]+[.,][0-9]{2})")
-_RE_KR = re.compile(r"([0-9]+[.,]?[0-9]*)\s*(?:kr|sek|dkk|nok)\b", re.IGNORECASE)
-_RE_LIRE = re.compile(r"([0-9]{2,6})\s*(?:l\.|lit|lire)\b", re.IGNORECASE)
-_RE_FRANC = re.compile(r"([0-9]+[.,]?[0-9]*)\s*(?:f|ff|frs|francs)\b", re.IGNORECASE)
 _RE_BARE_PRICE = re.compile(r"(?<![#\d])([0-9]{1,3}[.,][0-9]{2})\b")
+
+# (regex, optional condition(country, text_lower), formatter(match, default_curr) -> Optional[str])
+_CURRENCY_RULES = (
+    (re.compile(r"\b([0-9]{1,2})\s*p\b", re.I),
+     lambda c, t: c in ("uk", "gb", "") or "pence" in t,
+     lambda m, _dc: f"{m.group(1)}p"),
+    (re.compile(r"\b(?:rp\.?|idr)\s*([0-9]{1,3}(?:[.,][0-9]{3})*|[0-9]{4,6})\b", re.I),
+     None,
+     lambda m, _dc: f"Rp {m.group(1).replace('.', '').replace(',', '').strip()}"),
+    (re.compile(r"(?:gi[aá]\s*:?\s*)?([0-9]{1,3}(?:\.[0-9]{3})+|[0-9]{4,6})\s*(?:đ|vnd|d)\b", re.I),
+     lambda c, t: c in ("vn", "") or "đ" in t or "vnd" in t or "gia" in t,
+     lambda m, _dc: f"{m.group(1).replace('.', '').strip()} đ"),
+    (re.compile(r"(?:€|eur)\s*([0-9]{1,3}[.,][0-9]{2})\b|\b([0-9]{1,3}[.,][0-9]{2})\s*(?:€|eur)", re.I),
+     None,
+     lambda m, _dc: (lambda v: f"EUR {v}" if 0.10 <= float(v) <= 250.0 else None)((m.group(1) or m.group(2)).replace(",", "."))),
+    (re.compile(r"£\s*([0-9]+[.,]?[0-9]*)"),
+     None,
+     lambda m, dc: (lambda v: f"EUR {v}" if dc == "EUR" else f"£{v}")(m.group(1).replace(",", "."))),
+    (re.compile(r"\$\s*([0-9]+[.,][0-9]{2})"),
+     None,
+     lambda m, _dc: f"${m.group(1)}"),
+    (re.compile(r"([0-9]+[.,]?[0-9]*)\s*(?:kr|sek|dkk|nok)\b", re.I),
+     None,
+     lambda m, _dc: f"{m.group(1)} kr"),
+    (re.compile(r"([0-9]{2,6})\s*(?:l\.|lit|lire)\b", re.I),
+     None,
+     lambda m, _dc: f"{m.group(1)} L."),
+    (re.compile(r"([0-9]+[.,]?[0-9]*)\s*(?:f|ff|frs|francs)\b", re.I),
+     lambda c, _t: c in ("fr", "be", ""),
+     lambda m, _dc: f"{m.group(1)} F"),
+)
 
 
 def _extract_currency_token(price_str: str) -> str:
@@ -251,58 +283,30 @@ def _publication_currency(pub_code: str) -> str:
 
 def _match_explicit_currency(text: str, country: str, default_curr: str) -> Optional[str]:
     """Match a price accompanied by an explicit currency symbol or code."""
-    m_p = _RE_UK_PENCE.search(text)
-    if m_p and (country in ("uk", "gb", "") or "pence" in text.lower()):
-        return f"{m_p.group(1)}p"
+    text_low = text.lower()
+    for pat, cond, fmt in _CURRENCY_RULES:
+        if cond and not cond(country, text_low):
+            continue
+        m = pat.search(text)
+        if m:
+            try:
+                res = fmt(m, default_curr)
+                if res:
+                    return res
+            except ValueError:
+                pass
 
-    m_rp = _RE_IDR.search(text)
-    if m_rp:
-        return f"Rp {m_rp.group(1).replace('.', '').replace(',', '').strip()}"
-
-    m_vnd = _RE_VND.search(text)
-    if m_vnd and (country in ("vn", "") or "đ" in text or "vnd" in text.lower() or "gia" in text.lower()):
-        return f"{m_vnd.group(1).replace('.', '').strip()} đ"
-
-    m_eur = _RE_EUR.search(text)
-    if m_eur:
-        val = (m_eur.group(1) or m_eur.group(2)).replace(",", ".")
-        try:
-            if 0.10 <= float(val) <= 250.0:
-                return f"EUR {val}"
-        except ValueError:
-            pass
-
-    m_gbp = _RE_GBP.search(text)
-    if m_gbp:
-        val = m_gbp.group(1).replace(",", ".")
-        return f"EUR {val}" if default_curr == "EUR" else f"£{val}"
-
-    m_usd = _RE_USD.search(text)
-    if m_usd:
-        return f"${m_usd.group(1)}"
-
-    m_kr = _RE_KR.search(text)
-    if m_kr:
-        return f"{m_kr.group(1)} kr"
-
-    m_lire = _RE_LIRE.search(text)
-    if m_lire:
-        return f"{m_lire.group(1)} L."
-
-    m_ff = _RE_FRANC.search(text)
-    if m_ff and country in ("fr", "be", ""):
-        return f"{m_ff.group(1)} F"
-
-    # Multi-currency fallback via price-parser if installed
-    try:
-        from price_parser import Price
-        parsed = Price.fromstring(text)
-        if parsed.amount is not None and parsed.currency and 0.10 <= float(parsed.amount) <= 250.0:
-            curr = _extract_currency_token(parsed.currency) or parsed.currency
-            val = f"{float(parsed.amount):.2f}"
-            return f"{curr}{val}" if curr in ("$", "£") else f"{curr} {val}"
-    except Exception:
-        pass
+    # Dynamic fallback for any Inducks publication currency token (e.g. CHF, PLN, R$, BRL, JPY)
+    if default_curr:
+        esc = re.escape(default_curr)
+        m_dyn = re.search(rf"(?:{esc})\s*([0-9]+(?:[.,][0-9]{{1,2}})?)|([0-9]+(?:[.,][0-9]{{1,2}})?)\s*(?:{esc})\b", text, re.I)
+        if m_dyn:
+            val = (m_dyn.group(1) or m_dyn.group(2)).replace(",", ".")
+            try:
+                if 0.10 <= float(val) <= 250.0:
+                    return f"{default_curr}{val}" if default_curr in ("$", "£") else f"{default_curr} {val}"
+            except ValueError:
+                pass
 
     return None
 
@@ -405,6 +409,21 @@ def search_metadata_across_pages(
                 found_price = extract_price_from_text(foot, pub_code=pub_code)
             if found_date and found_price:
                 break
+
+    # 5. Last resort for cover date: inspect top/left/right margins of page 1 (rotated ±90° for vertical spine/banner dates)
+    if not found_date and archive is not None:
+        try:
+            import io
+            from PIL import Image
+            from .ocr_engine import iter_margin_crops, run_ocr_on_pil
+            cov_img = Image.open(io.BytesIO(archive.get_page_bytes(0)))
+            for crop in iter_margin_crops(cov_img, include_bottom=False, include_right_plus90=False, side_ratio=0.22):
+                txt = " ".join(run_ocr_on_pil(crop, max_dim=1600, silent=True))
+                found_date = extract_date_from_text(txt)
+                if found_date:
+                    break
+        except Exception:
+            pass
 
     return found_date, found_price
 
