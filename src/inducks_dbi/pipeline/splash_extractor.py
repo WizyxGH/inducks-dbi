@@ -6,15 +6,8 @@ from .ocr_engine import run_ocr_on_pil
 from ..db.inducks_db import InducksDb
 from ..accents import fuzzy_ratio, packed
 from .credits import (
-    CREDIT_LINE,
-    CREDIT_ROLES,
-    _assign_role_creators,
-    _clean_author_field,
     _extract_authors_into_result,
     extract_translator,
-    parse_credits,
-    resolve_creator_names,
-    resolve_creators,
 )
 
 _AUTHOR_STOP_RE = re.compile(
@@ -49,88 +42,86 @@ _CREDIT_NOISE_TITLE_RE = re.compile(
 _PUB_PROV_CACHE: Dict[int, Optional[re.Pattern]] = {}
 
 
+_PC_EXPLICIT_RE = re.compile(r"(?:code(?:\s+de\s+l'histoire|\s+histoire)?|story\s*code)\s*[:=\-]\s*([A-Za-z0-9\- /]+)", re.I)
+_PC_IT_RE = re.compile(r"\b([I1l|!]?P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", re.I)
+_PC_IT_SHORT_RE = re.compile(r"\bI[- ](\d{2,4})[- ]([A-Z0-9]{1,3})\b")
+_PC_YEARLY_RE = re.compile(r"\b(D/[A-Z]{1,5}|[A-Z]{1,2})[-_ ]?((?:19|20)\d{2})[-_ ](\d{2,4})\b", re.I)
+_PC_AGENCY_NUM_RE = re.compile(r"\b([D0OHI1][-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", re.I)
+_PC_WESTERN_RE = re.compile(r"\b(W(?:\s+[A-Z]{2,4}\s+\d+[\-A-Za-z0-9]*|[-_ /][A-Za-z0-9]{1,5}(?:[-_/ ]\d+)?))\b")
+_PC_HOUSE_RE = re.compile(r"\b([A-Z])[-_ ]?([A-Z]{2,4})[-_ ]?(\d{3,5}[A-Z]?)\b")
+
+
 def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str, str]:
     """Extract printed code (and optionally storycode) from a page's OCR text."""
     # A) Explicit "Code de l'histoire: D 91249", "Story code:", etc.
-    m_exp = re.search(
-        r"(?:code(?:\s+de\s+l'histoire|\s+histoire)?|story\s*code)\s*[:=\-]\s*([A-Za-z0-9\- /]+)",
-        full_text,
-        re.IGNORECASE,
-    )
+    m_exp = _PC_EXPLICIT_RE.search(full_text)
     if m_exp:
         c_cand = m_exp.group(1).strip().split()[0]
         if len(c_cand) >= 3:
             return c_cand, ""
 
     # B) Italian printed code: IP-3407-1, 1P/lP/!P/|P-3407-01, or truncated P-3521-01
-    m_code = re.search(r"\b([I1l|!]?P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
+    m_code = _PC_IT_RE.search(full_text)
     if m_code:
         p_code = m_code.group(1).upper().replace("_", "-").replace(" ", "-")
-        p_code = re.sub(r"^[1L|!]P-", "IP-", p_code)
-        if p_code.startswith("P-"):
+        if len(p_code) > 2 and p_code[0] in "1L|!" and p_code[1:3] == "P-":
+            p_code = "I" + p_code[1:]
+        elif p_code.startswith("P-"):
             p_code = "I" + p_code
-        m_suf = re.match(r"^(IP-\d+-)(.+)$", p_code)
-        if m_suf:
+        parts = p_code.split("-", 2)
+        if len(parts) == 3:
             suffix_map = {"Y": "4", "I": "1", "O": "0"}
-            p_code = m_suf.group(1) + suffix_map.get(m_suf.group(2), m_suf.group(2))
+            p_code = f"{parts[0]}-{parts[1]}-{suffix_map.get(parts[2], parts[2])}"
         return p_code, ""
 
-    # C) Egmont / Sanoma yearly codes: D2024-125, D 2024-125, H 2025-073
-    m_y = re.search(r"\b([A-Z]{1,2})[-_ ]?((?:19|20)\d{2})[-_ ](\d{2,3})\b", full_text)
+    # C) Yearly agency / sub-agency codes: D 2024-125, H 2025-073, D/SAN 2016-003
+    m_y = _PC_YEARLY_RE.search(full_text)
     if m_y:
-        return f"{m_y.group(1)} {m_y.group(2)}-{m_y.group(3)}", ""
-
-    # C1b) Egmont sub-agency codes: D/SAN 2016-003, D/G 2015-001
-    m_ds = re.search(r"\b(D/[A-Z]{1,5})\s*(\d{4}-\d{2,4})\b", full_text, re.IGNORECASE)
-    if m_ds:
-        cand_ds = f"{m_ds.group(1).upper()} {m_ds.group(2)}"
-        sc_ds = db.find_story_by_printed_code(cand_ds) if db else ""
-        return cand_ds, sc_ds or ""
+        prefix = m_y.group(1).upper()
+        cand_y = f"{prefix} {m_y.group(2)}-{m_y.group(3)}"
+        if prefix.startswith("D/"):
+            sc_ds = db.find_story_by_printed_code(cand_y) if db else ""
+            return cand_y, sc_ds or ""
+        return cand_y, ""
 
     # C1c) Short Italian reprint code: I-536-B -> I TL  536-B
-    m_it_short = re.search(r"\bI[- ](\d{2,4})[- ]([A-Z0-9]{1,3})\b", full_text)
+    m_it_short = _PC_IT_SHORT_RE.search(full_text)
     if m_it_short and db:
         cand_it = f"I TL {m_it_short.group(1).rjust(4)}-{m_it_short.group(2)}"
         if db._get_conn().execute("SELECT 1 FROM stories WHERE storycode = ?", (cand_it,)).fetchone():
             return m_it_short.group(0), cand_it
 
-    # C2) Egmont code: D 2010-115, D 91249, D-11221
-    m_d = re.search(r"\b(D[-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", full_text, re.IGNORECASE)
-    if m_d:
-        return re.sub(r"^D[-_ ]?", "D ", m_d.group(1).upper().replace("_", "-").replace("/", "-")), ""
-
-    m_d0 = re.search(r"\b([0O][-_ ]\d{4,5}(?:[-_/ ]\d+)?)\b", full_text)
-    if m_d0 and db:
-        cand_val = "D " + m_d0.group(1)[1:].strip("-_ ")
-        if db.find_story_by_printed_code(cand_val):
-            return cand_val, ""
+    # C2 / E) Numeric Egmont (D) / Dutch (H) codes: D 2010-115, D 91249, 093414, H 91234
+    for m_num in _PC_AGENCY_NUM_RE.finditer(full_text):
+        raw = m_num.group(1)
+        head = raw[0].upper()
+        val = raw.upper().replace("_", "-").replace("/", "-")
+        if head == "D":
+            return f"D {val[1:].lstrip('- ')}", ""
+        if head in ("0", "O") and db:
+            cand_val = f"D {val[1:].lstrip('- ')}"
+            if db.find_story_by_printed_code(cand_val):
+                return cand_val, ""
+        if head == "H" and raw[0] == "H":
+            return f"H {val[1:].lstrip('- ')}", ""
 
     # D) American / Western code: W US 292, W-BB24, W-WDC 409
-    m_us = re.search(r"\b(W\s+[A-Z]{2,4}\s+\d+[\-A-Za-z0-9]*)\b", full_text)
-    if m_us:
-        return m_us.group(1), ""
-    m_w = re.search(r"\b(W[-_ /][A-Za-z0-9]{1,5}(?:[-_/ ]\d+)?)\b", full_text)
+    m_w = _PC_WESTERN_RE.search(full_text)
     if m_w:
         cand = m_w.group(1).strip()
+        if " " in cand and len(cand.split()) >= 3:
+            return cand, ""
         if any(c.isdigit() for c in cand) or any(k in cand.upper() for k in ("MM", "BB", "ARIS", "ARH", "BH", "US", "WDC", "DD", "OS", "IIO")):
             return cand, ""
 
-    # E) Dutch code: H 91234, H96138
-    m_h = re.search(r"\b(H[-_ ]?\d{4,5})\b", full_text)
-    if m_h:
-        return re.sub(r"^H[-_ ]?", "H ", m_h.group(1)), ""
-
     # F) House production codes ('FJM16022D', 'F PM 1234', etc.)
-    m_f_known = re.search(r"\b(F)[-_ ]?(JM|PM|MM|SP|DM)[-_ ]?(\d{4,5}[A-Z]?)\b", full_text)
-    if m_f_known:
-        cand_f = f"{m_f_known.group(1)} {m_f_known.group(2)} {m_f_known.group(3)}"
-        sc_f = (db.find_story_by_printed_code(cand_f) or db.find_story_by_printed_code(m_f_known.group(0))) if db else ""
-        return m_f_known.group(0), sc_f or ""
-
-    if db:
-        for m_f in re.finditer(r"\b([A-Z])[-_ ]?([A-Z]{2,4})[-_ ](\d{3,5})(?:[-_ ]?[A-Z])?\b", full_text):
-            if db.find_story_by_printed_code(m_f.group(0)):
-                return m_f.group(0), ""
+    for m_f in _PC_HOUSE_RE.finditer(full_text):
+        if m_f.group(1) == "F" and m_f.group(2) in ("JM", "PM", "MM", "SP", "DM"):
+            cand_f = f"{m_f.group(1)} {m_f.group(2)} {m_f.group(3)}"
+            sc_f = (db.find_story_by_printed_code(cand_f) or db.find_story_by_printed_code(m_f.group(0))) if db else ""
+            return m_f.group(0), sc_f or ""
+        if db and db.find_story_by_printed_code(m_f.group(0)):
+            return m_f.group(0), ""
 
     return "", ""
 
@@ -149,12 +140,11 @@ def _extract_margin_printed_code(img: Image.Image, full_text: str, page_num: int
     ]:
         margin_crop = img.crop(box).rotate(rot, expand=True)
         for ml in run_ocr_on_pil(margin_crop, max_dim=max(margin_crop.size)):
-            m_vert = re.search(r"\b([D0OHI1][-_ ]?\d{4,5}(?:[-_/ ]\d+)?)\b", ml, re.IGNORECASE)
+            m_vert = _PC_AGENCY_NUM_RE.search(ml)
             if m_vert:
                 val = m_vert.group(1).upper().replace("_", "-").replace("/", "-")
-                if val.startswith(("0", "O")):
-                    return "D " + val[1:].strip()
-                return re.sub(r"^([DHI])[-_ ]?", r"\1 ", val)
+                head = "D" if val[0] in ("0", "O") else val[0]
+                return f"{head} {val[1:].lstrip('- ')}"
     return ""
 
 
@@ -364,26 +354,6 @@ def extract_splash_info(image_bytes: bytes, page_num: int, db: InducksDb,
         result["tags"]["trans"] = trans_name
 
     return result
-
-
-# Small credits printed along a panel or margin (often vertically), e.g.:
-# "© Disney - Scénario : J. Seppälä - Dessin : C. Campanario Pineda - Traduction : M. Pirus".
-CREDIT_ROLES = {
-    "writ": r"sc[ée]nar[il]o|sceneggiatura|scenariusz|sc[eé]n[aá][rř]|testi|script|story|text|tekst|manus|forfatter|k[aä]sikirjoitus|yazan|сценарий",
-    "plot": r"soggetto|plot|id[ée]e|fabuła",
-    "art": r"dessins?|disegni|art|tegning(?:er)?|tegnere?|zeichnungen|piirros|rysunki|kresba|rajz|desen|çizen|рисунок",
-    "ink": r"encrage|chine|inchiostr\w*|inks?|tusj|tusch|tusz",
-    "col": r"colore?|colori|colours?|colors?|farben|farve|farge|v[äa]ri|kolor",
-    "trans": r"traduct[il]on|traduct(?:eur|rice)|trad\.?|traduzione|traducci[oó]n|tradu[cç][aã]o|traducere|translation|[üu]bersetzung|vertaling|overs[æa]ttelse|oversettelse|[öo]vers[äa]ttning|suomennos|tłumaczenie|p[řr]eklad|ford[ií]t[aá]s|çeviri|перевод|ngu[oò]i\s*d[iì]ch|penerjemah",
-}
-_ROLE = re.compile(
-    r"\b(" + "|".join(f"(?P<{k}>{v})" for k, v in CREDIT_ROLES.items()) + r")(?:\b|(?=[A-ZÀ-Ÿ]))\s*(?::|\b(?:di|de|by)\b)?\s*",
-    re.I,
-)
-_EXPLICIT_CREDIT_SEP = re.compile(
-    r"\b(?:" + "|".join(CREDIT_ROLES.values()) + r")\b\s*(?::|\b(?:di|de|by)\b)",
-    re.I,
-)
 
 
 def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:

@@ -34,6 +34,7 @@ CACHE_VERSION = 2
 _COUNTRY_LANG_CACHE: Optional[Dict[str, str]] = None
 
 _WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?", re.UNICODE)
+_NON_ALNUM = re.compile(r"[^a-z0-9]")
 _LEXICONS: Dict[str, dict] = {}
 
 
@@ -53,7 +54,7 @@ def fuzzy_ratio(a: str, b: str) -> float:
 
 def packed(text: str) -> str:
     """Text stripped to lowercase ASCII letters and digits for OCR comparisons."""
-    return re.sub(r"[^a-z0-9]", "", plain(text))
+    return _NON_ALNUM.sub("", plain(text))
 
 
 def _accents(word: str) -> int:

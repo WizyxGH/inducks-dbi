@@ -1,12 +1,9 @@
 import os
-from pathlib import Path
 
 os.environ["PYTHONWARNINGS"] = "ignore"
 import sys
 import re
 import io
-import json
-import tempfile
 import argparse
 import warnings
 import requests
@@ -27,7 +24,7 @@ from ..db.inducks_db import InducksDb
 from .ocr_engine import iter_margin_crops, run_ocr_on_pil, ocr_bytes_region, ocr_pages, set_default_ocr_lang
 from .toc_detector import ParsedSommarioItem
 from ..vision.layout_classifier import analyze_page_layout, story_tiers, classify_entry_type
-from .credits import CREDIT_LINE, parse_credits, resolve_creator_names, resolve_creators
+from .credits import CREDIT_LINE, _AUTHOR_STUDIO_RE, _TRAD_PREFIX_RE, parse_credits, resolve_creators
 from .splash_extractor import extract_splash_info, logo_title, hero_from_header, known_title
 from ..accents import fuzzy_ratio, restore_title, language, publication_titles, plain
 from ..db.reference_loader import parse_reference_issue
@@ -46,7 +43,6 @@ from .dbi_formatter import (
     colorize_dbi,
     finalize_dbi_outputs as _finalize_dbi_outputs,
     inducks_page_count,
-    letter_suffix,
     log_progress,
     resolve_index_style,
     run_dizni_check,
@@ -329,7 +325,6 @@ def detect_gap_articles(
     return results
 
 
-from ..lines import page_suffix
 
 
 _GENERIC_SECTION_TITLE = re.compile(
@@ -479,6 +474,18 @@ def _resolve_game_item(
     return ("g", sc, 1, game_title), article_letter_idx + 1
 
 
+_EDITORIAL_BYLINE_RE = re.compile(
+    r"\b(?:a\s+cura\s+di|testi\s+di|articolo\s+di|intervista\s+di|rubrica\s+di|redazione\s+di|"
+    r"textes?\s*(?:de|:)|par|written\s+by|text\s+(?:by|von)|von|door|por|di)\s+"
+    r"([A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’.-]+(?:\s+[A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’.-]+){1,2})\b"
+)
+_EDITORIAL_NOISE_WORDS = frozenset({
+    "topolino", "disney", "paperopoli", "settimana", "numero", "pagina", "pagine",
+    "italia", "milano", "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
+    "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre", "questo",
+})
+
+
 def _resolve_editorial_item(
     it,
     page_cls,
@@ -507,20 +514,10 @@ def _resolve_editorial_item(
     art_text = " ".join(all_art_lines)
     writer_cand = it.writer or ""
     if not writer_cand and art_text:
-        byline_re = re.compile(
-            r"\b(?:a\s+cura\s+di|testi\s+di|articolo\s+di|intervista\s+di|rubrica\s+di|redazione\s+di|"
-            r"textes?\s*(?:de|:)|par|written\s+by|text\s+(?:by|von)|von|door|por|di)\s+"
-            r"([A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’.-]+(?:\s+[A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’.-]+){1,2})\b"
-        )
-        _noise_words = {
-            "topolino", "disney", "paperopoli", "settimana", "numero", "pagina", "pagine",
-            "italia", "milano", "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
-            "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre", "questo",
-        }
-        for m_awrit in byline_re.finditer(art_text):
+        for m_awrit in _EDITORIAL_BYLINE_RE.finditer(art_text):
             cand = m_awrit.group(1).strip()
             toks = cand.lower().split()
-            if any(tok in _noise_words for tok in toks):
+            if any(tok in _EDITORIAL_NOISE_WORDS for tok in toks):
                 continue
             cand_norm = cand.title() if cand.isupper() else cand
             if db.resolve_person(cand_norm):
@@ -1167,7 +1164,7 @@ def generate_issue_dbi(
     ]
     _PUB_PREFIX_RE = re.compile(rf"^(?:{'|'.join(_pub_prefixes)})\s+(?=[A-ZÀ-Ÿ])", re.I)
 
-    def reconcile_title(cand: str, p_titles: List[str], a_title: str) -> str:
+    def reconcile_title(cand: str, a_title: str) -> str:
         if not cand:
             return cand
         p_cand = plain(cand)
@@ -1399,7 +1396,7 @@ def generate_issue_dbi(
                         ).strip()
 
             # Reconcile with official spellings and restore full diacritics
-            final_title = reconcile_title(final_title, pub_titles, cand_album_title if start_p in (2, 3) else "")
+            final_title = reconcile_title(final_title, cand_album_title if start_p in (2, 3) else "")
 
             if final_title:
                 ct = final_title.strip()
@@ -1458,14 +1455,14 @@ def generate_issue_dbi(
                     p_col = db.resolve_person(name)
                     entry_tags["col"] = p_col[1] if p_col else name
             for name in credits.get("trans", [])[:1]:
-                cleaned_tr = re.sub(r"^(?:uct[il]on|duct[il]on|tion)\s*[:\-]?\s*", "", name, flags=re.I).strip(" -–:,.")
+                cleaned_tr = _TRAD_PREFIX_RE.sub("", name).strip(" -–:,.")
                 if not cleaned_tr:
                     continue
                 person = db.resolve_person(cleaned_tr)
                 if not entry_tags.get("trans"):
                     entry_tags["trans"] = person[0] if person else cleaned_tr
             if entry_tags.get("trans"):
-                cleaned_tr = re.sub(r"^(?:uct[il]on|duct[il]on|tion)\s*[:\-]?\s*", "", str(entry_tags["trans"]), flags=re.I).strip(" -–:,.")
+                cleaned_tr = _TRAD_PREFIX_RE.sub("", str(entry_tags["trans"])).strip(" -–:,.")
                 entry_tags["trans"] = cleaned_tr
                 p_tr = db.resolve_person(cleaned_tr)
                 if p_tr:
@@ -1612,7 +1609,7 @@ def generate_issue_dbi(
                     else:
                         entry_tags.pop("art", None)
                 if it.color and not entry_tags.get("col"):
-                    c_clean = re.sub(r"\s*\([^)]*(?:comics|studio|color|gfb|arancia)[^)]*\)?", "", it.color, flags=re.I).strip()
+                    c_clean = _AUTHOR_STUDIO_RE.sub("", it.color).strip()
                     c_res = db.resolve_person(c_clean)
                     entry_tags["col"] = c_res[1] if c_res else c_clean
             if it.part and "part" not in entry_tags:

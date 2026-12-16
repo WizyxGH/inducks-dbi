@@ -4,9 +4,15 @@ import sqlite3
 from collections import Counter
 from pathlib import Path
 
-from ..accents import plain
+from ..accents import packed, plain
 from ..paths import inducks_cache_dir
 from typing import Dict, List, Optional, Tuple
+
+_STUDIO_MENTION_RE = re.compile(r"\s*\([^)]*(?:comics|studio|color|gfb|arancia)[^)]*\)?", re.I)
+_UNCLOSED_PAREN_RE = re.compile(r"\s*\([^)]*$")
+_PERSON_PREFIX_RE = re.compile(r"^(?:di|de|by|a\s+cura\s+di|testi\s+di|disegni\s+di|colore\s+di)\s+", re.I)
+_INITIAL_SPACE_RE = re.compile(r"\b([A-Za-zÀ-ÿ])\.\s*")
+_WORD_5PLUS_RE = re.compile(r"[a-z0-9]{5,}")
 
 
 def _default_db_path() -> str:
@@ -112,10 +118,10 @@ class InducksDb:
             return None
         clean_name = name.strip()
         # Clean studio mentions and noise
-        clean_name = re.sub(r"\s*\([^)]*(?:comics|studio|color|gfb|arancia)[^)]*\)?", "", clean_name, flags=re.I).strip()
-        clean_name = re.sub(r"\s*\([^)]*$", "", clean_name).strip()
-        clean_name = re.sub(r"^(?:di|de|by|a\s+cura\s+di|testi\s+di|disegni\s+di|colore\s+di)\s+", "", clean_name, flags=re.I).strip()
-        clean_name = re.sub(r"\b([A-Za-zÀ-ÿ])\.\s*", r"\1. ", clean_name).strip()
+        clean_name = _STUDIO_MENTION_RE.sub("", clean_name).strip()
+        clean_name = _UNCLOSED_PAREN_RE.sub("", clean_name).strip()
+        clean_name = _PERSON_PREFIX_RE.sub("", clean_name).strip()
+        clean_name = _INITIAL_SPACE_RE.sub(r"\1. ", clean_name).strip()
         if not clean_name:
             return None
 
@@ -306,40 +312,22 @@ class InducksDb:
         if res:
             return res
 
-        # Exact name
+        # Multilingual Inducks character lookup (inducks_charactername + characters)
+        from ..pipeline.character_detector import match_character
+        m, code = match_character(name, fullmatch=True, db=self)
+        if code:
+            return (code, name)
+
+        # Exact name in characters table
         cur.execute("SELECT charactercode, charactername FROM characters WHERE charactername = ? COLLATE NOCASE LIMIT 1", (name,))
         res = cur.fetchone()
         if res:
             return res
 
-        # Common known Italian mappings
-        known_it = {
-            "zio paperone": "US",
-            "paperone": "US",
-            "paperino": "DD",
-            "topolino": "MM",
-            "pippo": "GO",
-            "paperinik": "PK",
-            "macchia nera": "PB",
-            "battista": "Battista",
-            "gambadilegno": "PE",
-            "qui, quo, qua": "HDL",
-            "bassotti": "BB",
-            "filo & brigitta": "BRI",
-            "brigitta": "BRI",
-            "filo sganga": "Sganga",
-            "archimede": "GY",
-            "pluto": "PL",
-            "paperoga": "FE",
-            "rockerduck": "RKD",
-            "gastone": "GL",
-            "minni": "MI",
-            "basettoni": "CAS",
-            "manetta": "SCU",
-        }
-        for k, code in known_it.items():
-            if k in name.lower():
-                return (code, name)
+        # Substring fallback across all Inducks character names/languages
+        _, sub_code = match_character(name, fullmatch=False, db=self)
+        if sub_code:
+            return (sub_code, name)
 
         return None
 
@@ -391,27 +379,24 @@ class InducksDb:
             st_row = None
         st_title = st_row[0] if st_row and st_row[0] else ""
 
-        def _sl(s: str) -> str:
-            return re.sub(r"[^a-z0-9]", "", plain(s or "").lower())
-
-        splash_sl = _sl(" ".join((page_lines or [])[:15]))
+        splash_sl = packed(" ".join((page_lines or [])[:15]))
         best_et = ""
         for et in et_rows:
-            et_sl = _sl(et)
+            et_sl = packed(et)
             if len(et_sl) >= 5 and et_sl in splash_sl and len(et) > len(best_et):
                 best_et = et
         if best_et:
             return best_et
 
         cur_t = (ocr_title or "").strip()
-        cur_sl = _sl(cur_t)
+        cur_sl = packed(cur_t)
         candidates = list(dict.fromkeys(([st_title] if st_title else []) + et_rows))
         if not cur_t or cur_sl in ("disney", "waltdisney") or len(cur_t) < 4:
             return st_title or (et_rows[0] if et_rows else cur_t)
 
         # If OCR title is garbled/partial/noisy compared to an official title for this storycode, prefer canonical
         for cand in candidates:
-            cand_sl = _sl(cand)
+            cand_sl = packed(cand)
             if not cand_sl:
                 continue
             if cand_sl == cur_sl or cand_sl in cur_sl or cur_sl in cand_sl:
@@ -419,7 +404,7 @@ class InducksDb:
             if difflib.SequenceMatcher(None, cur_sl, cand_sl).ratio() >= 0.55:
                 return cand
             # Substring match on last/distinctive word (e.g. 'nvisibuli' vs 'invisibili')
-            words = [w for w in re.findall(r"[a-z0-9]{5,}", plain(cand).lower())]
+            words = _WORD_5PLUS_RE.findall(plain(cand))
             if any(difflib.SequenceMatcher(None, cur_sl, w).ratio() >= 0.72 for w in words):
                 return cand
         return cur_t

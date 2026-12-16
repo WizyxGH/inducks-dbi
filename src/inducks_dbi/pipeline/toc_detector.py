@@ -308,12 +308,8 @@ def parse_toc_texts(page_texts: List[Tuple[int, List[str]]]) -> List[ParsedTocIt
                         # Check for artist credit
                         m_a = ARTIST_RE.search(next_line)
                         if m_a:
-                            a_tail = re.sub(
-                                r"^(?:(?:e|et|and|und)\s+)?(?:chine|inchiostr\w*|matite|supervis[il1]on[ea]?(?:\s+color[ei])?)\s*(?:di|de|by|:)?\s*",
-                                "",
-                                next_line[m_a.end():].strip(),
-                                flags=re.IGNORECASE,
-                            )
+                            from .credits import _ROLE_NOISE_PREFIX_RE
+                            a_tail = _ROLE_NOISE_PREFIX_RE.sub("", next_line[m_a.end():].strip())
                             artist = clean_studio(a_tail)
                             j += 1
                             continue
