@@ -43,6 +43,16 @@ def _get_dinov2(device: Optional[str] = None):
     return _DINOV2_CACHE[dev]
 
 
+_DEFAULT_VISION_RELEASE_URL = "https://github.com/WizyxGH/vision/releases/download/models"
+
+
+def _cache_models_dir() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "archiving-helper" / "models"
+    return Path.home() / ".cache" / "inducks-dbi" / "models"
+
+
 def _default_models_dir() -> Path:
     env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
     if env_dir:
@@ -51,16 +61,16 @@ def _default_models_dir() -> Path:
     candidates: list[Path] = []
     here = Path(__file__).resolve()
     for anc in list(here.parents) + [Path.cwd()] + list(Path.cwd().parents):
+        candidates.append(anc / "vision" / "pipeline" / "models")
+        candidates.append(anc / "DisneyComicsHub" / "apps" / "vision" / "pipeline" / "models")
         candidates.append(anc / "transcript" / "pipeline" / "models")
         candidates.append(anc / "DisneyComicsHub" / "apps" / "transcript" / "pipeline" / "models")
-        candidates.append(anc / "vision" / "pipeline" / "models")
 
     # Standard local cache & project locations when installed in site-packages
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        candidates.append(Path(appdata) / "archiving-helper" / "models")
     candidates.extend([
+        _cache_models_dir(),
         Path.home() / ".cache" / "inducks-dbi" / "models",
+        Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "apps" / "vision" / "pipeline" / "models",
         Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "apps" / "transcript" / "pipeline" / "models",
     ])
 
@@ -70,7 +80,33 @@ def _default_models_dir() -> Path:
     for cand in candidates:
         if cand.exists():
             return cand
-    return Path.home() / ".cache" / "inducks-dbi" / "models"
+    return _cache_models_dir()
+
+
+def ensure_vision_model(filename: str) -> Optional[Path]:
+    """Return path to a vision model file, downloading from WizyxGH/vision release if absent."""
+    local = _default_models_dir() / filename
+    if local.exists():
+        return local
+    cache_path = _cache_models_dir() / filename
+    if cache_path.exists():
+        return cache_path
+    if os.environ.get("DISNEY_VISION_MODELS_DIR") or os.environ.get("INDUCKS_VISION_NO_DOWNLOAD"):
+        return None
+    base_url = os.environ.get("INDUCKS_VISION_MODELS_BASE_URL", _DEFAULT_VISION_RELEASE_URL).rstrip("/")
+    url = f"{base_url}/{filename}"
+    try:
+        import urllib.request
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+        urllib.request.urlretrieve(url, str(tmp_path))
+        if tmp_path.exists() and tmp_path.stat().st_size > 1024:
+            tmp_path.replace(cache_path)
+            return cache_path
+        tmp_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return None
 
 
 def _default_cover_index_path() -> Optional[Path]:
@@ -86,16 +122,15 @@ def _default_artist_index_path() -> Optional[Path]:
 
 
 def _default_model_paths() -> tuple[Optional[Path], Optional[Path]]:
-    """Locates character_embeddings.npz and yolov8n.pt from env or sibling transcript app."""
+    """Locates character_embeddings.npz and yolov8n.pt from env, local apps/vision, or WizyxGH/vision release."""
     env_idx = os.environ.get("INDUCKS_VISION_INDEX_PATH")
     env_yolo = os.environ.get("INDUCKS_VISION_YOLO_PATH")
 
-    models_dir = _default_models_dir()
-    idx_path = Path(env_idx) if env_idx else (models_dir / "character_embeddings.npz")
-    yolo_path = Path(env_yolo) if env_yolo else (models_dir / "yolov8n.pt")
+    idx_path = Path(env_idx) if env_idx else ensure_vision_model("character_embeddings.npz")
+    yolo_path = Path(env_yolo) if env_yolo else ensure_vision_model("yolov8n.pt")
     return (
-        idx_path if idx_path.exists() else None,
-        yolo_path if yolo_path.exists() else None,
+        idx_path if idx_path and idx_path.exists() else None,
+        yolo_path if yolo_path and yolo_path.exists() else None,
     )
 
 

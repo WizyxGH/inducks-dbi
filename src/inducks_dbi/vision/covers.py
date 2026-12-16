@@ -258,9 +258,8 @@ def _default_dhash_index_path() -> Path | None:
     if env_p:
         p = Path(env_p)
         return p if p.exists() else None
-    from .vision import _default_models_dir
-    p = _default_models_dir() / "cover_dhash_index.json.gz"
-    return p if p.exists() else None
+    from .vision import ensure_vision_model
+    return ensure_vision_model("cover_dhash_index.json.gz")
 
 
 def build_cover_dhash_index(query, fetch, output_path: str | Path, limit: int = 12000, log=print) -> int:
