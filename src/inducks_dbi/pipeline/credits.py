@@ -12,12 +12,12 @@ _AUTHOR_STOP_RE = re.compile(
     r"(?:\b|[-–—]\s*)(?:"
     r"disegn[io]|dessins?|art|pencils?|zeichnungen|tegning|"
     r"chine|inchiostr\w*|encrage|inks?|"
-    r"supervisione(?:\s+colori)?|"
+    r"supervis[il1]on[ea]?(?:\s+color[ei])?|"
     r"color[ei]?|colours?|colors?|farben|farve|"
     r"lettering|lettere|"
     r"traduzione|traduction|translation|"
     r"soggetto|sceneggiatura|(?:testi|sc[ée]nario|story|text)\s*(?:di|de|by|:)"
-    r")",
+    r")\b",
     re.IGNORECASE,
 )
 _AUTHOR_PROV_RE = re.compile(
@@ -44,11 +44,11 @@ CREDIT_ROLES = {
     "plot": r"soggetto|plot|id[ée]e|fabuła",
     "art": r"dessins?|disegni|art|tegning(?:er)?|tegnere?|zeichnungen|piirros|rysunki|kresba|rajz|desen|çizen|рисунок",
     "ink": r"encrage|chine|inchiostr\w*|inks?|tusj|tusch|tusz",
-    "col": r"colore?|colori|colours?|colors?|farben|farve|farge|v[äa]ri|kolor",
+    "col": r"(?<!supervisione\s)(?<!supervisone\s)(?:colore?|colori|colours?|colors?|farben|farve|farge|v[äa]ri|kolor)",
     "trans": r"traduct[il]on|traduct(?:eur|rice)|trad\.?|traduzione|traducci[oó]n|tradu[cç][aã]o|traducere|translation|[üu]bersetzung|vertaling|overs[æa]ttelse|oversettelse|[öo]vers[äa]ttning|suomennos|tłumaczenie|p[řr]eklad|ford[ií]t[aá]s|çeviri|перевод|ngu[oò]i\s*d[iì]ch|penerjemah",
 }
 _ROLE = re.compile(
-    r"\b(" + "|".join(f"(?P<{k}>{v})" for k, v in CREDIT_ROLES.items()) + r")(?:\b|(?=[A-ZÀ-Ÿ]))\s*(?::|\b(?:di|de|by)\b)?\s*",
+    r"\b(" + "|".join(f"(?P<{k}>{v})" for k, v in CREDIT_ROLES.items()) + r")(?:\b|(?-i:(?=[A-ZÀ-Ÿ])))\s*(?::|\b(?:di|de|by)\b)?\s*",
     re.I,
 )
 _EXPLICIT_CREDIT_SEP = re.compile(

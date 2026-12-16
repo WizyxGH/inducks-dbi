@@ -23,7 +23,7 @@ from ..models import DbiEntry
 from .ocr_engine import ocr_bytes_region, ocr_top_header, run_ocr_on_pil
 
 _SKETCH_RE = re.compile(
-    r"prima\s+della\s+copertina|bozzetto(?:\s+di|\s+della)?\s+copertina|crayonné(?:\s+de\s+(?:la\s+)?)?couverture",
+    r"prima\s*della\s*copertina|bozzetto(?:\s*di|\s*della)?\s*copertina|crayonn[eé](?:\s*de\s*(?:la\s*)?)?couverture",
     re.I,
 )
 _SKETCH_AUTHOR_RE = re.compile(r"(?:di|par|by)\s+([A-Za-z\s]+?)(?:$|\n|\s+topolino|\s+disney)", re.I)
@@ -152,6 +152,7 @@ def detect_cover_sketch(
                 art=sketch_art or "AFr",
                 hero=c_hero or ("MM" if short_pub == "TL" else ""),
                 title="",
+                tags={"changes": "pencil layout"},
             ),
             p_chk,
         )

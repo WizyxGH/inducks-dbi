@@ -279,6 +279,15 @@ class InducksDb:
                 if sub_res:
                     return sub_res
 
+        # Spaceless OCR concatenation fallback (e.g. 'PAoLoMotTuRA' -> 'Paolo Mottura')
+        if " " not in clean_name and len(clean_name) >= 8:
+            sl_rows = cur.execute(
+                "SELECT personcode, fullname FROM persons WHERE LOWER(REPLACE(fullname, ' ', '')) = LOWER(?) LIMIT 2",
+                (clean_name,),
+            ).fetchall()
+            if len(sl_rows) == 1:
+                return sl_rows[0]
+
         return None
 
     def resolve_character(self, name: str) -> Optional[Tuple[str, str]]:
