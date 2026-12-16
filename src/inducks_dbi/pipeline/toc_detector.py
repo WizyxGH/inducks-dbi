@@ -308,7 +308,13 @@ def parse_toc_texts(page_texts: List[Tuple[int, List[str]]]) -> List[ParsedTocIt
                         # Check for artist credit
                         m_a = ARTIST_RE.search(next_line)
                         if m_a:
-                            artist = clean_studio(next_line[m_a.end():].strip())
+                            a_tail = re.sub(
+                                r"^(?:(?:e|et|and|und)\s+)?(?:chine|inchiostr\w*|matite|supervis[il1]on[ea]?(?:\s+color[ei])?)\s*(?:di|de|by|:)?\s*",
+                                "",
+                                next_line[m_a.end():].strip(),
+                                flags=re.IGNORECASE,
+                            )
+                            artist = clean_studio(a_tail)
                             j += 1
                             continue
 
@@ -407,10 +413,105 @@ def parse_toc_texts(page_texts: List[Tuple[int, List[str]]]) -> List[ParsedTocIt
 parse_sommario_texts = parse_toc_texts
 
 
+def _count_forward_refs(lines: List[str], page_num: int, total_pages: int) -> int:
+    """Count distinct forward-pointing page references in OCR lines."""
+    refs = set()
+    max_p = min(max(total_pages, 50) + 2, 450)
+    for line in lines:
+        for m in PAGE_PATTERN.finditer(line):
+            num_str = m.group(1) or m.group(2) or m.group(3)
+            if num_str and num_str.isdigit():
+                val = int(num_str)
+                if page_num < val <= max_p:
+                    refs.add(val)
+    return len(refs)
+
+
+def _boxes_to_lines(boxes: List[Tuple[float, float, float, float, str]]) -> List[str]:
+    """Merge OCR boxes sharing a horizontal row inside one column, top-to-bottom."""
+    if not boxes:
+        return []
+    ordered = sorted(boxes, key=lambda b: ((b[1] + b[3]) / 2.0, b[0]))
+    rows: List[List[Tuple[float, float, float, float, str]]] = []
+    for box in ordered:
+        yc = (box[1] + box[3]) / 2.0
+        if rows:
+            prev_yc = sum((b[1] + b[3]) / 2.0 for b in rows[-1]) / len(rows[-1])
+            if abs(yc - prev_yc) <= 0.012:
+                rows[-1].append(box)
+                continue
+        rows.append([box])
+    return [" ".join(b[4] for b in sorted(row, key=lambda b: b[0])).strip() for row in rows]
+
+
+def split_boxes_into_columns(
+    boxes: List[Tuple[float, float, float, float, str]],
+    page_num: int = 1,
+    total_pages: int = 200,
+) -> List[List[str]]:
+    """Universally split multi-column TOC OCR boxes (2+ columns, any language) by vertical gutter."""
+    if len(boxes) < 6:
+        return []
+
+    def _split_region(
+        region: List[Tuple[float, float, float, float, str]],
+        x_lo: float,
+        x_hi: float,
+        depth: int = 0,
+    ) -> List[List[Tuple[float, float, float, float, str]]]:
+        span = x_hi - x_lo
+        if depth >= 2 or len(region) < 6 or span < 0.35:
+            return [region]
+
+        best = None  # (crossing_count, -min_refs, x_split, left_boxes, right_boxes)
+        max_cross = max(2, int(0.12 * len(region)))
+        for step in range(30, 71, 2):
+            x_split = x_lo + (step / 100.0) * span
+            crossing = [b for b in region if b[0] < x_split - 0.02 and b[2] > x_split + 0.02]
+            if len(crossing) > max_cross:
+                continue
+            cross_ids = {id(b) for b in crossing}
+            left = [b for b in region if id(b) not in cross_ids and (b[0] + b[2]) / 2.0 < x_split]
+            right = [b for b in region if id(b) not in cross_ids and (b[0] + b[2]) / 2.0 >= x_split]
+            if len(left) < 3 or len(right) < 3:
+                continue
+            l_refs = _count_forward_refs(_boxes_to_lines(left), page_num, total_pages)
+            r_refs = _count_forward_refs(_boxes_to_lines(right), page_num, total_pages)
+            if l_refs < 2 or r_refs < 2:
+                continue
+            cand = (len(crossing), -min(l_refs, r_refs), x_split, left, right)
+            if best is None or cand[:2] < best[:2]:
+                best = cand
+
+        if best is None:
+            return [region]
+        _, _, x_best, left_b, right_b = best
+        return _split_region(left_b, x_lo, x_best, depth + 1) + _split_region(right_b, x_best, x_hi, depth + 1)
+
+    cols = _split_region(boxes, 0.0, 1.0)
+    if len(cols) <= 1:
+        return []
+    return [_boxes_to_lines(c) for c in cols]
+
+
+def extract_toc_columns(
+    img,
+    fallback_lines: List[str],
+    page_num: int = 1,
+    total_pages: int = 200,
+    lang: Optional[str] = None,
+) -> List[List[str]]:
+    """Extract ordered column line lists from a TOC page (handles 1, 2, or 3+ columns)."""
+    from .ocr_engine import run_ocr_boxes_on_pil
+    boxes = run_ocr_boxes_on_pil(img, max_dim=1400, silent=True, lang=lang)
+    cols = split_boxes_into_columns(boxes, page_num=page_num, total_pages=total_pages) if boxes else []
+    return cols if cols else [fallback_lines]
+
+
 def split_sommario_two_columns(img, lang: Optional[str] = None) -> Tuple[List[str], List[str]]:
     """
-    Splits a 2-column TOC page (e.g. Topolino) into left and right columns.
-    Maintained for full backward compatibility.
+    Splits a 2-column TOC page into left and right columns.
+    Maintained for backward compatibility.
     """
     from .ocr_engine import run_ocr_on_pil
     w, h = img.size

@@ -127,7 +127,9 @@ def resolve_creators(text: str, db: InducksDb) -> Tuple[str, str]:
     if not text:
         return "", ""
     from .toc_detector import clean_studio
-    raw_names = [clean_studio(x.strip()) for x in re.split(r"\s+(?:e|ed|&|and|et)\s+|,", text) if x.strip()]
+    cleaned = _ROLE_NOISE_PREFIX_RE.sub("", text.strip())
+    cleaned = _AUTHOR_PREFIX_RE.sub("", cleaned.strip())
+    raw_names = [clean_studio(x.strip()) for x in re.split(r"\s+(?:e|ed|&|and|et)\s+|,", cleaned) if x.strip()]
     return resolve_creator_names(raw_names, db) if raw_names else ("", "")
 
 

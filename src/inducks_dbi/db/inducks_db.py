@@ -334,6 +334,87 @@ class InducksDb:
 
         return None
 
+    @staticmethod
+    def _story_kind_filter(col: str = "storycode", target_pages: int = 0) -> str:
+        """SQL predicate excluding covers/articles (and illustrations for multi-page entries) via storyversions.kind."""
+        excl_kinds = "('c', 'a', 'i')" if target_pages > 1 else "('c', 'a')"
+        return (
+            f"{col} NOT LIKE 'Q%' AND {col} NOT LIKE 'X%' AND ("
+            f"NOT EXISTS (SELECT 1 FROM storyversions sv WHERE sv.storycode = {col}) "
+            f"OR EXISTS (SELECT 1 FROM storyversions sv WHERE sv.storycode = {col} AND sv.kind NOT IN {excl_kinds})"
+            f")"
+        )
+
+    def find_unique_story_by_title_fragment(self, title: str, target_pages: int = 2) -> Optional[str]:
+        """Return storycode only if `title` uniquely matches a non-cover/non-article story in `stories`."""
+        if not title or len(title.strip()) < 3:
+            return None
+        t = title.strip()
+        cur = self._get_conn().cursor()
+        excl = self._story_kind_filter("storycode", target_pages=target_pages)
+        rows = cur.execute(f"SELECT storycode FROM stories WHERE title = ? AND ({excl}) LIMIT 2", (t,)).fetchall()
+        if len(rows) == 1:
+            return rows[0][0]
+        if not rows:
+            rows = cur.execute(f"SELECT storycode FROM stories WHERE title LIKE ? AND ({excl}) LIMIT 2", (f"%{t}%",)).fetchall()
+            if len(rows) == 1:
+                return rows[0][0]
+        return None
+
+    def reconcile_story_title(
+        self, storycode: str, ocr_title: str, page_lines: List[str], pub_code: str = ""
+    ) -> str:
+        """Recover or clean a noisy OCR title using Inducks `entry_titles` / `stories` for a known `storycode`."""
+        if not storycode:
+            return ocr_title
+        import difflib
+        cur = self._get_conn().cursor()
+        try:
+            et_rows = [
+                r[0] for r in cur.execute("SELECT DISTINCT title FROM entry_titles WHERE storycode = ?", (storycode,)).fetchall()
+                if r and r[0]
+            ]
+        except sqlite3.OperationalError:
+            et_rows = []
+        try:
+            st_row = cur.execute("SELECT title FROM stories WHERE storycode = ?", (storycode,)).fetchone()
+        except sqlite3.OperationalError:
+            st_row = None
+        st_title = st_row[0] if st_row and st_row[0] else ""
+
+        def _sl(s: str) -> str:
+            return re.sub(r"[^a-z0-9]", "", plain(s or "").lower())
+
+        splash_sl = _sl(" ".join((page_lines or [])[:15]))
+        best_et = ""
+        for et in et_rows:
+            et_sl = _sl(et)
+            if len(et_sl) >= 5 and et_sl in splash_sl and len(et) > len(best_et):
+                best_et = et
+        if best_et:
+            return best_et
+
+        cur_t = (ocr_title or "").strip()
+        cur_sl = _sl(cur_t)
+        candidates = list(dict.fromkeys(([st_title] if st_title else []) + et_rows))
+        if not cur_t or cur_sl in ("disney", "waltdisney") or len(cur_t) < 4:
+            return st_title or (et_rows[0] if et_rows else cur_t)
+
+        # If OCR title is garbled/partial/noisy compared to an official title for this storycode, prefer canonical
+        for cand in candidates:
+            cand_sl = _sl(cand)
+            if not cand_sl:
+                continue
+            if cand_sl == cur_sl or cand_sl in cur_sl or cur_sl in cand_sl:
+                return cand
+            if difflib.SequenceMatcher(None, cur_sl, cand_sl).ratio() >= 0.55:
+                return cand
+            # Substring match on last/distinctive word (e.g. 'nvisibuli' vs 'invisibili')
+            words = [w for w in re.findall(r"[a-z0-9]{5,}", plain(cand).lower())]
+            if any(difflib.SequenceMatcher(None, cur_sl, w).ratio() >= 0.72 for w in words):
+                return cand
+        return cur_t
+
     def find_story_by_title(self, title: str, heroes: Optional[set] = None, target_pages: int = 0, pub_code: str = "") -> Optional[Tuple[str, str]]:
         """
         Look up a story from an OCR-extracted title (exact, fuzzy, or prefix match).
@@ -346,12 +427,7 @@ class InducksDb:
         conn = self._get_conn()
         cur = conn.cursor()
 
-        non_story_excl = (
-            "storycode NOT LIKE 'X%' AND storycode NOT LIKE 'Q%' "
-            "AND storycode NOT LIKE 'FC %' AND storycode NOT LIKE 'BC %' "
-            "AND storycode NOT LIKE 'GC %' AND storycode NOT LIKE 'RC %'"
-            + (" AND storycode NOT LIKE 'IC%'" if target_pages > 1 else "")
-        )
+        non_story_excl = self._story_kind_filter("storycode", target_pages=target_pages)
 
         # 1. Exact/case-insensitive match in entry_titles (excluding cover/article/illustration codes)
         try:
@@ -629,6 +705,21 @@ class InducksDb:
             res = cur.fetchone()
             if res:
                 return res[0]
+
+        # 2a-bis. Truncated trailing digit on hyphenated printed code (e.g. 'IP-3521-0' -> 'ip-3521-01')
+        if re.match(r"^[a-z]{1,3}-\d+-\d$", code.lower()):
+            cand_rows = cur.execute(
+                "SELECT storycode FROM storycodes WHERE altcode LIKE ? LIMIT 5",
+                (code.lower() + "_",),
+            ).fetchall()
+            if len(cand_rows) == 1:
+                return cand_rows[0][0]
+            if cand_rows and page_text:
+                pt_lower = page_text.lower()
+                for (sc,) in cand_rows:
+                    for (t_cand,) in cur.execute("SELECT title FROM entry_titles WHERE storycode = ?", (sc,)).fetchall():
+                        if t_cand and len(t_cand) >= 4 and t_cand.lower() in pt_lower:
+                            return sc
 
         # 2b. OCR confusion or truncation: '0' misread as 'D', or missing last digit for 5-digit Egmont/Dutch codes (e.g. '093414' -> 'd93414', 'D9341' -> 'D 93414', 'H9615' -> 'H 96153')
         if re.match(r"^[0o]\d{5}$", norm):

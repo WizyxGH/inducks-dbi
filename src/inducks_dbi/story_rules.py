@@ -13,6 +13,7 @@ dump through ``query(sql, params) -> rows``, the caller's database access (local
 without those tables the stories are returned unchanged (no part, no pagel).
 """
 import re
+from typing import Optional
 from collections import Counter
 
 
@@ -254,3 +255,13 @@ def apply_story_rules(stories: list[dict], query, log=print) -> list[dict]:
         entries.append(entry)
     entries.sort(key=lambda e: (e.get("start_page") is None, e.get("start_page") or 0))
     return entries
+
+
+def storycode_from_printed_code(printed_code: str) -> Optional[str]:
+    """Synthesize a canonical storycode from an unindexed printed code (e.g. IP-3521-1 -> I TL 3521-1)."""
+    if not printed_code:
+        return None
+    m_ip = re.match(r"^(?:[I1l|!]?P)\s*[-–]\s*(\d+)\s*[-–]\s*(\w+)$", printed_code.strip(), re.IGNORECASE)
+    if m_ip:
+        return f"I TL {m_ip.group(1)}-{m_ip.group(2)}"
+    return None

@@ -62,13 +62,12 @@ def _extract_printed_code(full_text: str, db: Optional[InducksDb]) -> Tuple[str,
         if len(c_cand) >= 3:
             return c_cand, ""
 
-    # B) Italian printed code: IP-3407-1, 1P-3407-01, or truncated P-3521-01
-    m_code = re.search(r"\b([I1]?P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
+    # B) Italian printed code: IP-3407-1, 1P/lP/!P/|P-3407-01, or truncated P-3521-01
+    m_code = re.search(r"\b([I1l|!]?P[-_ ]\d{3,4}[-_ ][0-9A-Za-z]+)\b", full_text, re.IGNORECASE)
     if m_code:
         p_code = m_code.group(1).upper().replace("_", "-").replace(" ", "-")
-        if p_code.startswith("1P"):
-            p_code = "IP" + p_code[2:]
-        elif p_code.startswith("P-"):
+        p_code = re.sub(r"^[1L|!]P-", "IP-", p_code)
+        if p_code.startswith("P-"):
             p_code = "I" + p_code
         m_suf = re.match(r"^(IP-\d+-)(.+)$", p_code)
         if m_suf:
@@ -395,6 +394,9 @@ def hero_from_header(lines: List[str], db: InducksDb, lang: str) -> str:
     for line in lines[:12]:
         cand = line.strip(" '\"-:,")
         if not cand or re.search(r"[?!]", cand):
+            continue
+        # Ignore magazine running page headers (e.g. '162TOPOLINO', '12 MICKEY')
+        if re.match(r"^\d{1,3}\s*[A-Za-zÀ-ÿ]{4,}$", cand):
             continue
         if re.search(r"\b(?:walt\s*disney|disney|panini)\b", cand, re.I):
             continue

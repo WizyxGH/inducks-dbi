@@ -509,9 +509,31 @@ def _resolve_editorial_item(
     else:
         final_layout = "a"
 
-    art_text = " ".join(page_lines.get(start_p, [])[:10])
-    m_awrit = re.search(r"\bdi\s+([A-Z][a-zà-ÿ]+(?:\s+[A-Z][a-zà-ÿ]+)+)", art_text)
-    writer_cand = it.writer or (m_awrit.group(1).strip() if m_awrit else "")
+    all_art_lines = [l for p in range(start_p, start_p + max(1, item_pages)) for l in page_lines.get(p, [])]
+    art_text = " ".join(all_art_lines)
+    writer_cand = it.writer or ""
+    if not writer_cand and art_text:
+        byline_re = re.compile(
+            r"\b(?:a\s+cura\s+di|testi\s+di|articolo\s+di|intervista\s+di|rubrica\s+di|redazione\s+di|"
+            r"textes?\s*(?:de|:)|par|written\s+by|text\s+(?:by|von)|von|door|por|di)\s+"
+            r"([A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’.-]+(?:\s+[A-ZÀ-Ÿ][A-Za-zÀ-ÿ'’.-]+){1,2})\b"
+        )
+        _noise_words = {
+            "topolino", "disney", "paperopoli", "settimana", "numero", "pagina", "pagine",
+            "italia", "milano", "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
+            "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre", "questo",
+        }
+        for m_awrit in byline_re.finditer(art_text):
+            cand = m_awrit.group(1).strip()
+            toks = cand.lower().split()
+            if any(tok in _noise_words for tok in toks):
+                continue
+            cand_norm = cand.title() if cand.isupper() else cand
+            if db.resolve_person(cand_norm):
+                writer_cand = cand_norm
+                break
+            if not writer_cand and all(len(tok) >= 2 for tok in toks):
+                writer_cand = cand_norm
     if writer_cand:
         w_col, w_tag = resolve_creators(writer_cand, db)
         p_writ = w_col
@@ -1013,7 +1035,7 @@ def generate_issue_dbi(
     # or be off by a page, whereas a recognized printed story code reliably marks a story start.
     log_progress("[3/5] 📖 Lecture de chaque page...")
     def _ocr_progress(done, total):
-        msg = f"\r  \033[90m• Lecture : {done}/{total} pages\033[0m   " if color_enabled() else f"\r  • Lecture : {done}/{total} pages   "
+        msg = f"\r  \033[90mLecture : {done}/{total} pages\033[0m   " if color_enabled() else f"\r  • Lecture : {done}/{total} pages   "
         print(msg, end="", flush=True)
 
     page_lines: Dict[int, List[str]] = ocr_pages(
@@ -1088,7 +1110,7 @@ def generate_issue_dbi(
 
     # 4. Table of Contents (TOC): universal automatic detection
     log_progress("[4/5] 📑 Recherche automatique du sommaire...")
-    from .toc_detector import score_toc_page, parse_toc_texts
+    from .toc_detector import score_toc_page, parse_toc_texts, extract_toc_columns
     sommario_texts = []
     for p_num in range(2, min(12, total_pages + 1)):
         p_lines = page_lines.get(p_num, [])
@@ -1097,15 +1119,14 @@ def generate_issue_dbi(
             log_progress(f"  [OK] Sommaire localisé sur la page {p_num} (score: {score:.2f})")
             p_bytes = archive.get_page_bytes(p_num - 1)
             page_img = Image.open(io.BytesIO(p_bytes))
-            head = " ".join(p_lines[:12]).upper()
-            # Two-column TOC (e.g. Topolino Storie a fumetti + Servizi e rubriche)
-            if short_pub == "TL" or ("STORIE" in head and ("SERVIZI" in head or "RUBRICHE" in head)):
-                from .toc_detector import split_sommario_two_columns
-                left_l, right_l = split_sommario_two_columns(page_img, lang=pub_code.split("/")[0].lower())
-                sommario_texts.append((p_num, ["STORIE A FUMETTI"] + right_l))
-                sommario_texts.append((p_num, ["SERVIZI E RUBRICHE"] + left_l))
-            else:
-                sommario_texts.append((p_num, p_lines))
+            for col_lines in extract_toc_columns(
+                page_img,
+                fallback_lines=p_lines,
+                page_num=p_num,
+                total_pages=total_pages,
+                lang=pub_code.split("/")[0].lower(),
+            ):
+                sommario_texts.append((p_num, col_lines))
         elif sommario_texts:
             break  # end of TOC pages
 
@@ -1248,16 +1269,13 @@ def generate_issue_dbi(
             if splash_info.get("story_code"):
                 resolved_storycode = splash_info["story_code"]
             if pc:
-                # OCR normalization of Italian printed codes (1P/lP/!P -> IP-) before DB lookup
-                norm_pc = re.sub(r"^[1l|!]P\s*[-–]\s*", "IP-", pc)
-                m_pc = re.match(r"^IP-(\d+)-(\w+)$", norm_pc)
-                if m_pc:
-                    norm_pc = f"IP-{m_pc.group(1)}-{m_pc.group(2)}"
-                entry_tags["printedcode"] = norm_pc
+                entry_tags["printedcode"] = pc
                 if not resolved_storycode:
-                    resolved_storycode = db.find_story_by_printed_code(norm_pc, cand_heroes, target_pages=item_pages)
-                    if not resolved_storycode and m_pc:
-                        resolved_storycode = f"I TL {m_pc.group(1)}-{m_pc.group(2)}"
+                    from ..story_rules import storycode_from_printed_code
+                    resolved_storycode = (
+                        db.find_story_by_printed_code(pc, cand_heroes, target_pages=item_pages)
+                        or storycode_from_printed_code(pc)
+                    )
 
             # Smart title lookup (exact, fuzzy, or prefix) in Inducks DB
             skip_title_lookup = (
@@ -1279,22 +1297,11 @@ def generate_issue_dbi(
                     if canon_title:
                         final_title = canon_title
                 elif not (start_p <= 3 and not has_comic_credits and len((final_title or "").split()) <= 1):
-                    conn = db._get_conn()
-                    cover_excl = (
-                        "storycode NOT LIKE 'X%' AND storycode NOT LIKE 'Q%' "
-                        "AND storycode NOT LIKE 'FC %' AND storycode NOT LIKE 'IC %' "
-                        "AND storycode NOT LIKE 'BC %' AND storycode NOT LIKE 'GC %' AND storycode NOT LIKE 'RC %'"
-                    )
-                    t_matches = conn.execute(f"SELECT storycode FROM stories WHERE title = ? AND {cover_excl} LIMIT 2", (final_title,)).fetchall()
-                    if len(t_matches) == 1:
-                        resolved_storycode = t_matches[0][0]
-                    elif not t_matches:
-                        t_matches = conn.execute(f"SELECT storycode FROM stories WHERE title LIKE ? AND {cover_excl} LIMIT 2", (f"%{final_title}%",)).fetchall()
-                        if len(t_matches) == 1:
-                            resolved_storycode = t_matches[0][0]
+                    resolved_storycode = db.find_unique_story_by_title_fragment(final_title, target_pages=item_pages)
 
                     # Look for an original English title in dialogues/subtitles (bilingual editions)
                     if not resolved_storycode and cand_heroes:
+                        conn = db._get_conn()
                         for word in re.findall(r"\b[A-Za-z]{4,20}\b", " ".join(page_lines.get(start_p, [])[:15])):
                             w_matches = conn.execute("""
                                 SELECT DISTINCT s.storycode, s.title FROM stories s 
@@ -1418,39 +1425,28 @@ def generate_issue_dbi(
             resolved_storycode = resolved_storycode or ""
             story_seq_idx += 1
 
-            # If title is empty despite known storycode, recover printed title from Inducks entry_titles
-            if resolved_storycode and not final_title:
-                conn = db._get_conn()
-                et_rows = conn.execute("SELECT DISTINCT title FROM entry_titles WHERE storycode = ?", (resolved_storycode,)).fetchall()
-                splash_spaceless = re.sub(r"[^a-z0-9]", "", plain(" ".join(page_lines.get(start_p, [])[:15])).lower())
-                best_et = ""
-                for (et_cand,) in et_rows:
-                    if not et_cand:
-                        continue
-                    et_sl = re.sub(r"[^a-z0-9]", "", plain(et_cand).lower())
-                    if len(et_sl) >= 5 and et_sl in splash_spaceless:
-                        if len(et_cand) > len(best_et):
-                            best_et = et_cand
-                if best_et:
-                    final_title = best_et
-                elif splash_info.get("title"):
+            # Recover or clean OCR-garbled title from Inducks entry_titles/stories when storycode is known
+            if resolved_storycode and not matched_by_ref:
+                final_title = db.reconcile_story_title(
+                    resolved_storycode, final_title, page_lines.get(start_p, []), pub_code=pub_code
+                )
+                if not final_title and splash_info.get("title"):
                     final_title = splash_info["title"]
-                else:
-                    row_st = conn.execute("SELECT title FROM stories WHERE storycode = ?", (resolved_storycode,)).fetchone()
-                    if row_st and row_st[0]:
-                        final_title = row_st[0]
 
             # Small credits printed vertically along a panel or in margins: inspect full-page text
             # first, then high-res crops of all 4 margins on start_p, end_p, and start_p + 1.
             def _extract_credits_on_page(img_pil: Image.Image, lines_list: list[str]) -> dict:
                 c = parse_credits(lines_list)
-                if c:
+                if c and c.get("col"):
                     return c
                 for crop_img in iter_margin_crops(img_pil):
-                    c = parse_credits(run_ocr_on_pil(crop_img, max_dim=2400, lang=c_lang, silent=True))
-                    if c:
+                    mc = parse_credits(run_ocr_on_pil(crop_img, max_dim=2400, lang=c_lang, silent=True))
+                    for rk, rv in mc.items():
+                        if rk not in c and rv:
+                            c[rk] = rv
+                    if c and c.get("col"):
                         return c
-                return {}
+                return c
 
             c_lang = pub_code.split("/")[0].lower()
             story_end_p = min(total_pages, start_p + item_pages - 1)
@@ -1463,6 +1459,10 @@ def generate_issue_dbi(
                 next_img = Image.open(io.BytesIO(archive.get_page_bytes(start_p)))
                 credits = _extract_credits_on_page(next_img, page_lines.get(start_p + 1, []))
             credited_issue = credited_issue or bool(credits)
+            for name in credits.get("col", [])[:1]:
+                if not entry_tags.get("col"):
+                    p_col = db.resolve_person(name)
+                    entry_tags["col"] = p_col[1] if p_col else name
             for name in credits.get("trans", [])[:1]:
                 cleaned_tr = re.sub(r"^(?:uct[il]on|duct[il]on|tion)\s*[:\-]?\s*", "", name, flags=re.I).strip(" -–:,.")
                 if not cleaned_tr:

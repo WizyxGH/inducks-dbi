@@ -176,6 +176,31 @@ class StoryRules(unittest.TestCase):
         )
         self.assertIsNone(cover_story_xref("Unrelated Title", stories))
 
+    def test_universal_multicolumn_toc(self):
+        from inducks_dbi.pipeline.toc_detector import split_boxes_into_columns
+        two_col_boxes = [
+            (0.05, 0.10, 0.35, 0.13, "BANDES DESSINEES"),
+            (0.05, 0.16, 0.36, 0.19, "P. 12 Mickey"),
+            (0.05, 0.22, 0.36, 0.25, "P. 34 Donald"),
+            (0.55, 0.10, 0.90, 0.13, "RUBRIQUES"),
+            (0.55, 0.16, 0.90, 0.19, "P. 50 Dossier"),
+            (0.55, 0.22, 0.90, 0.25, "P. 62 Jeux"),
+        ]
+        cols = split_boxes_into_columns(two_col_boxes, page_num=4, total_pages=100)
+        self.assertEqual(len(cols), 2)
+        self.assertEqual(cols[0][0], "BANDES DESSINEES")
+        self.assertEqual(cols[1][0], "RUBRIQUES")
+
+        single_col_boxes = [
+            (0.10, 0.10, 0.85, 0.13, "P. 12 Mickey"),
+            (0.10, 0.16, 0.85, 0.19, "P. 34 Donald"),
+            (0.10, 0.22, 0.85, 0.25, "P. 50 Dossier"),
+            (0.10, 0.28, 0.85, 0.31, "P. 62 Jeux"),
+            (0.10, 0.34, 0.85, 0.37, "P. 70 Fin"),
+            (0.10, 0.40, 0.85, 0.43, "P. 80 Courrier"),
+        ]
+        self.assertEqual(split_boxes_into_columns(single_col_boxes, page_num=4, total_pages=100), [])
+
 
 if __name__ == "__main__":
     unittest.main()

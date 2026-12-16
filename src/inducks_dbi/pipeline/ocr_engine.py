@@ -181,6 +181,70 @@ def run_ocr_on_pil(img: Image.Image, max_dim: int = 1200, silent: bool = False, 
         return []
 
 
+def _boxes_of(ocr, image) -> List[Tuple[float, float, float, float, str]]:
+    """Return normalized ``(x0, y0, x1, y1, text)`` boxes in ``[0, 1]`` from PaddleOCR."""
+    import numpy as np
+    arr = np.array(image)
+    h, w = arr.shape[:2]
+    if w <= 0 or h <= 0:
+        return []
+    boxes: List[Tuple[float, float, float, float, str]] = []
+
+    if hasattr(ocr, "predict"):
+        res = ocr.predict(arr)
+        for item in res or []:
+            getter = item.get if isinstance(item, dict) else lambda k, d=None: getattr(item, k, d)
+            texts = getter("rec_texts") or []
+            rec_boxes = getter("rec_boxes")
+            polys = getter("rec_polys") if rec_boxes is None else None
+            if polys is None and rec_boxes is None:
+                polys = getter("dt_polys")
+            for idx, txt in enumerate(texts):
+                t = str(txt or "").strip()
+                if not t:
+                    continue
+                if rec_boxes is not None and idx < len(rec_boxes):
+                    x0, y0, x1, y1 = [float(v) for v in rec_boxes[idx][:4]]
+                elif polys is not None and idx < len(polys):
+                    pts = polys[idx]
+                    xs = [float(p[0]) for p in pts]
+                    ys = [float(p[1]) for p in pts]
+                    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+                else:
+                    continue
+                boxes.append((x0 / w, y0 / h, x1 / w, y1 / h, t))
+        return boxes
+
+    res = ocr.ocr(arr, cls=False)
+    for page in res or []:
+        for det in page or []:
+            if det and len(det) >= 2 and det[0] and det[1]:
+                t = str(det[1][0] or "").strip()
+                if not t:
+                    continue
+                xs = [float(p[0]) for p in det[0]]
+                ys = [float(p[1]) for p in det[0]]
+                boxes.append((min(xs) / w, min(ys) / h, max(xs) / w, max(ys) / h, t))
+    return boxes
+
+
+def run_ocr_boxes_on_pil(
+    img: Image.Image, max_dim: int = 1400, silent: bool = False, lang: Optional[str] = None
+) -> List[Tuple[float, float, float, float, str]]:
+    """Run PaddleOCR on a PIL image and return normalized ``(x0, y0, x1, y1, text)`` boxes."""
+    lang = lang or _DEFAULT_OCR_LANG
+    img_rgb = img.convert("RGB")
+    w, h = img_rgb.size
+    if max(w, h) > max_dim:
+        scale = max_dim / float(max(w, h))
+        img_rgb = img_rgb.resize((int(w * scale), int(h * scale)))
+    try:
+        return _boxes_of(get_ocr(lang=lang, silent=silent), img_rgb)
+    except Exception as err:
+        print(f"  [!] OCR boxes impossible : {err}", file=sys.stderr, flush=True)
+        return []
+
+
 def extract_page_text(archive, page_idx: int) -> List[str]:
     """Extract full text of a given archive page via PaddleOCR."""
     try:
