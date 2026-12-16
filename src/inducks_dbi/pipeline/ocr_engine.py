@@ -135,15 +135,27 @@ def get_ocr(lang: Optional[str] = None, silent: bool = False):
         # Ultra-fast pipeline without unnecessary document rotation/unwarping
         # Note: enable_mkldnn=False prevents oneDNN memory exhaustion on Windows during long batch runs.
         major = int(str(getattr(paddleocr, "__version__", "3")).split(".")[0] or 3)
-        common_kwargs = dict(
-            ocr_version="PP-OCRv4",
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=False,
-            text_det_limit_side_len=960,
-            enable_mkldnn=False,
-            **(dict(device="cpu") if major >= 3 else dict(use_gpu=False, show_log=False)),
-        )
+        if major >= 3 and hasattr(PaddleOCR, "predict"):
+            # Let PaddleOCR 3.x pick PP-OCRv6 (medium) for supported languages (fr, it, en, es, pt, german, ch, japan...)
+            # and PP-OCRv5 for non-v6 scripts (el, ru, ar, korean, th, latin).
+            common_kwargs = dict(
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=False,
+                text_det_limit_side_len=960,
+                device="cpu",
+            )
+        else:
+            common_kwargs = dict(
+                ocr_version="PP-OCRv4",
+                use_doc_orientation_classify=False,
+                use_doc_unwarping=False,
+                use_textline_orientation=False,
+                text_det_limit_side_len=960,
+                enable_mkldnn=False,
+                use_gpu=False,
+                show_log=False,
+            )
         try:
             instance = PaddleOCR(lang=target_lang, **common_kwargs)
         except Exception:
