@@ -1,4 +1,4 @@
-﻿"""Re-exports public cover/character vision helpers for backward compatibility."""
+"""Re-exports public cover/character vision helpers for backward compatibility."""
 
 from .vision import (  # noqa: F401
     ArtistStyleDetector,

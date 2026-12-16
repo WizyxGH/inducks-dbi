@@ -36,6 +36,25 @@ def _load_months_map() -> Dict[str, str]:
                 continue
     except Exception:
         pass
+    if len(months) <= 24:
+        # Lightweight multilingual fallback when Babel is not installed (all Inducks languages)
+        _EXTRA_MONTHS = {
+            "01": ("gennaio", "gen", "janvier", "janv", "januar", "enero", "janeiro", "januari", "tammikuu", "styczen", "leden", "januar", "ianuarie", "ianuarios"),
+            "02": ("febbraio", "feb", "fevrier", "fevr", "februar", "febrero", "fevereiro", "februari", "helmikuu", "luty", "unor", "februar", "februarie"),
+            "03": ("marzo", "mar", "mars", "marz", "maerz", "maret", "marco", "maart", "maaliskuu", "marzec", "brezen", "marcius", "martie"),
+            "04": ("aprile", "apr", "avril", "avr", "abril", "huhtikuu", "kwiecien", "duben", "aprilis", "aprilie"),
+            "05": ("maggio", "mag", "mai", "mayo", "maio", "mei", "toukokuu", "maj", "kveten", "majus"),
+            "06": ("giugno", "giu", "juin", "juni", "junio", "junho", "kesakuu", "czerwiec", "cerven", "junius", "iunie"),
+            "07": ("luglio", "lug", "juillet", "juil", "juli", "julio", "julho", "heinakuu", "lipiec", "cervenec", "julius", "iulie"),
+            "08": ("agosto", "ago", "aout", "augustus", "elokuu", "sierpien", "srpen", "augusztus", "agustus"),
+            "09": ("settembre", "set", "septembre", "sept", "septiembre", "setembro", "syyskuu", "wrzesien", "zari", "szeptember", "septembrie"),
+            "10": ("ottobre", "ott", "octobre", "oct", "oktober", "octubre", "outubro", "lokakuu", "pazdziernik", "rijen", "oktober", "octombrie"),
+            "11": ("novembre", "nov", "noviembre", "novembro", "marraskuu", "listopad", "noiembrie"),
+            "12": ("dicembre", "dic", "decembre", "dec", "dezember", "diciembre", "dezembro", "joulukuu", "grudzien", "prosinec", "december", "decembrie"),
+        }
+        for num, names in _EXTRA_MONTHS.items():
+            for n in names:
+                months.setdefault(n, num)
     return months
 
 
@@ -71,9 +90,9 @@ def _load_known_publishers() -> List[str]:
 
 KNOWN_PUBLISHERS = _load_known_publishers()
 _MONTH_RE_PART = "|".join(re.escape(k) for k in sorted(MONTHS_MAP, key=len, reverse=True))
-_DATE_DMY_RE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th|er)?\s+({_MONTH_RE_PART})\.?[,\s]+(\d{{4}})\b", re.IGNORECASE)
-_DATE_MDY_RE = re.compile(rf"\b({_MONTH_RE_PART})\.?\s+(\d{{1,2}})(?:st|nd|rd|th|er)?[,\s]+(\d{{4}})\b", re.IGNORECASE)
-_DATE_MY_RE = re.compile(rf"\b({_MONTH_RE_PART})\.?[,\s]+(\d{{4}})\b", re.IGNORECASE)
+_DATE_DMY_RE = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th|er)?\s+({_MONTH_RE_PART})\.?[,\s]+(\d{{4}})(?!\d)", re.IGNORECASE)
+_DATE_MDY_RE = re.compile(rf"\b({_MONTH_RE_PART})\.?\s+(\d{{1,2}})(?:st|nd|rd|th|er)?[,\s]+(\d{{4}})(?!\d)", re.IGNORECASE)
+_DATE_MY_RE = re.compile(rf"\b({_MONTH_RE_PART})\.?[,\s]+(\d{{4}})(?!\d)", re.IGNORECASE)
 _DATE_NUM_RE = re.compile(r"(?<!\d)(?:(?:19|20)\d{2}[-_./]\d{1,2}(?:[-_./]\d{1,2})?|\d{1,2}[-_./]\d{1,2}[-_./](?:19|20)\d{2}|\((?:19|20)\d{2}\))(?!\d)")
 
 

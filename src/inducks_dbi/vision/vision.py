@@ -193,6 +193,70 @@ class CoverCharacterDetector:
         return sorted(found.keys(), key=lambda c: found[c], reverse=True)
 
 
+def _detect_via_external_python(
+    image: Union[bytes, str, Path],
+    idx: Path,
+    yolo: Optional[Path],
+    min_score: float,
+) -> list[str]:
+    """Run detect_cover_characters in system Python when torch/ultralytics are absent from current .venv."""
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+
+    candidates = [["py", "-3"]] if os.name == "nt" else []
+    sys_py = shutil.which("python3") or shutil.which("python")
+    if sys_py and Path(sys_py).resolve() != Path(sys.executable).resolve():
+        candidates.append([sys_py])
+    if not candidates:
+        return []
+
+    tmp_file = None
+    try:
+        if isinstance(image, (bytes, bytearray)):
+            tmp_file = tempfile.NamedTemporaryFile(suffix=".img", delete=False)
+            tmp_file.write(image)
+            tmp_file.close()
+            img_arg = tmp_file.name
+        else:
+            img_arg = str(image)
+
+        src_root = str(Path(__file__).resolve().parents[2])
+        env = dict(os.environ)
+        env["PYTHONPATH"] = src_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        code = (
+            "import json, sys; "
+            "from inducks_dbi.vision.vision import detect_cover_characters; "
+            "res = detect_cover_characters(sys.argv[1], index_path=sys.argv[2], "
+            "yolo_model_path=(sys.argv[3] or None), min_score=float(sys.argv[4])); "
+            "print(json.dumps(res))"
+        )
+        for cmd in candidates:
+            try:
+                proc = subprocess.run(
+                    [*cmd, "-c", code, img_arg, str(idx), str(yolo or ""), str(min_score)],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    timeout=90,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    last_line = proc.stdout.strip().splitlines()[-1]
+                    parsed = json.loads(last_line)
+                    if isinstance(parsed, list):
+                        return [str(x) for x in parsed]
+            except Exception:
+                continue
+    finally:
+        if tmp_file is not None:
+            try:
+                os.unlink(tmp_file.name)
+            except OSError:
+                pass
+    return []
+
+
 def detect_cover_characters(
     image: Union[bytes, str, Path],
     index_path: Optional[Union[str, Path]] = None,
@@ -216,6 +280,8 @@ def detect_cover_characters(
             detector = CoverCharacterDetector(idx, yolo)
             _DETECTOR_CACHE[key] = detector
         return detector.detect(image, min_score=min_score)
+    except ImportError:
+        return _detect_via_external_python(image, idx, yolo, min_score)
     except Exception:
         return []
 

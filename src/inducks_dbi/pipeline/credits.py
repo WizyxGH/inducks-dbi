@@ -32,7 +32,7 @@ _AUTHOR_UNCLOSED_PAREN_RE = re.compile(r"\s*\([^)]*$")
 _AUTHOR_CONTACTS_RE = re.compile(r"\b(?:contatti|contacts?)\b", re.I)
 _AUTHOR_PREFIX_RE = re.compile(r"^(?:di|de|by|:)\s*", re.I)
 _ROLE_NOISE_PREFIX_RE = re.compile(
-    r"^(?:(?:e|et|and|und)\s+)?(?:chine|inchiostr\w*|matite|supervisione(?:\s+colori)?)\s*(?:di|de|by|:)?\s*",
+    r"^(?:(?:e|et|and|und)\s+)?(?:chine|inchiostr\w*|matite|supervis[il1]on[ea]?(?:\s+color[ei])?)\s*(?:di|de|by|:)?\s*",
     re.I,
 )
 _SCAN_NOISE_RE = re.compile(r"\b(?:via|scan|scans|rip|thatguy|http|\.com|forum)\b", re.I)
@@ -159,7 +159,7 @@ def _extract_authors_into_result(full_text: str, result: Dict[str, any], db: Ind
             _assign_role_creators(result, "art", w_names, db)
 
     m_art = re.search(
-        r"\b(?:disegni(?:\s+e\s+(?:supervisione\s+colori|chine?|inchiostr\w*|matite))?|chine|dessins?(?:\s+et\s+encrage)?|art|pencils|zeichnungen)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
+        r"\b(?:disegni(?:\s+e\s+(?:supervis[il1]on[ea]\s+color[ei]|chine?|inchiostr\w*|matite))?|chine|dessins?(?:\s+et\s+encrage)?|art|pencils|zeichnungen)\s*(?:di|de|by|:)\s*([^\n]{3,65})",
         full_text,
         re.IGNORECASE,
     )

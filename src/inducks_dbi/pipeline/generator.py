@@ -732,8 +732,8 @@ def generate_issue_dbi(
     """
     dim_bar = (STYLES["dim"] + "=" * 55 + RESET) if color_enabled() else "=" * 55
     print(f"\n{dim_bar}", flush=True)
-    print(paint_line("  [*] ✨ INDUCKS DBI GENERATOR"), flush=True)
-    print(paint_line(f"  [i] Target : {os.path.basename(archive_path)}"), flush=True)
+    print(paint_line("INDUCKS DBI GENERATOR"), flush=True)
+    print(paint_line(f"Target : {os.path.basename(archive_path)}"), flush=True)
     print(f"{dim_bar}", flush=True)
 
     db = InducksDb()
@@ -767,7 +767,7 @@ def generate_issue_dbi(
     if no_reference:
         log_progress("[*] Mode sans référence activé : fiche Inducks du numéro ignorée.")
     elif ref_issue:
-        log_progress(f"[*] 🏛️ Référence officielle Inducks trouvée ({len(ref_issue.entries)} entrées officielles).")
+        log_progress(f"[*] Référence officielle Inducks trouvée ({len(ref_issue.entries)} entrées officielles).")
 
     # Only short-circuit with the official Inducks reference when --reference mode is explicitly requested.
     if mode_reference and ref_issue:
@@ -1055,6 +1055,19 @@ def generate_issue_dbi(
             if code_key not in seen_codes or is_new_mini_ep:
                 seen_codes.add(code_key)
                 coded[p_num] = info
+                # Detect consecutive 1-page chapters on immediately following pages (e.g. "CAPITOLO DUE" / "FINEDEL CAPITOLODUE")
+                if p_num > 2 and re.search(r"\b(?:fine\s*(?:del\s*)?capitolo|capitolo\s+(?:uno|1|primo))\b", " ".join(page_lines[p_num]), re.I):
+                    q = p_num + 1
+                    while q <= total_pages:
+                        q_txt = " ".join(page_lines.get(q, []))
+                        q_info = extract_splash_info(archive.get_page_bytes(q - 1), q, db, lines=page_lines.get(q, []))
+                        if q_info.get("story_code") and q_info.get("story_code") != info.get("story_code"):
+                            break
+                        if re.search(r"\b(?:capitolo|fine\s*del\s*capitolo|finedel\s*capitolo)\b", q_txt, re.I) or _PART_RE.search(q_txt):
+                            coded[q] = dict(info)
+                            q += 1
+                        else:
+                            break
     print(flush=True)
 
     # Inspect colophon / indicia for cover credits, global translator, and game titles
