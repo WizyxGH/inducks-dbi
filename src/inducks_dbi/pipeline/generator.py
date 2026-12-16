@@ -76,6 +76,7 @@ _DEFAULT_GAME_TITLE_BY_LANG = {
 }
 _GENERIC_GAME_HEADERS = {"jeu", "jeux", "les jeux", "giochi", "games", "rätsel", "juegos", "jogos", "spelletjes", "quiz"}
 
+story_layout = determine_story_layout  # Public alias used by Archiving-Helper tests
 try:
     from src.core.console import paint_line, color_enabled, STYLES, RESET
 except ImportError:
@@ -1020,7 +1021,7 @@ def generate_issue_dbi(
     # 5. Scan for Sommaire / Inhalt / Contents across pages 2..10
     # 3. OCR every page once (reused for TOC and story starts). TOC alone can omit gags/activities
     # or be off by a page, whereas a recognized printed story code reliably marks a story start.
-    log_progress("[3/5] 📖 Lecture de chaque page...")
+    log_progress("[3/5] Lecture de chaque page...")
     def _ocr_progress(done, total):
         msg = f"\r  \033[90mLecture : {done}/{total} pages\033[0m   " if color_enabled() else f"\r  • Lecture : {done}/{total} pages   "
         print(msg, end="", flush=True)
