@@ -401,13 +401,7 @@ def _resolve_story_characters(
 
     if (not hero_code or hero_code == "--" or "xapp" not in entry_tags) and archive:
         try:
-            vision_root = Path(__file__).resolve().parents[4] / "vision"
-            if vision_root.exists() and str(vision_root) not in sys.path:
-                sys.path.insert(0, str(vision_root))
-            try:
-                from pipeline.vision.bridge import detect_characters_from_archive_story
-            except ImportError:
-                from bridge import detect_characters_from_archive_story
+            from ..vision import detect_characters_from_archive_story
             v_hero, v_xapp, _ = detect_characters_from_archive_story(
                 archive, start_p, final_pages, current_hero=hero_code if hero_code != "--" else ""
             )
@@ -761,7 +755,7 @@ def generate_issue_dbi(
     db = InducksDb()
     filename = os.path.basename(archive_path)
     clean_fn = os.path.splitext(filename)[0]
-    log_progress("[1/5] 📖 Accès rapide à l'archive (mode paresseux)...")
+    log_progress("[1/5] Accès rapide à l'archive (mode paresseux)...")
     archive = LazyArchive(archive_path)
     total_pages = len(archive)
     log_progress(f"[*] Archive analysée instantanément : {total_pages} planches détectées.")
@@ -770,7 +764,7 @@ def generate_issue_dbi(
         raise ValueError("No images found in archive.")
 
     # 1. Inspect Cover (Page 1)
-    log_progress("[2/5] 🔍 Analyse de la couverture & identification du périodique...")
+    log_progress("[2/5] Analyse de la couverture & identification du périodique...")
     cover_bytes = archive.get_page_bytes(0)
     pub_code, issue_num, issdate, price = parse_cover_metadata(cover_bytes, archive_path, db=db)
     short_pub = pub_code.split("/")[-1].upper()
@@ -1109,14 +1103,14 @@ def generate_issue_dbi(
             log_progress(f"[*] Prix résolu par inspection des pages : {price}")
 
     # 4. Table of Contents (TOC): universal automatic detection
-    log_progress("[4/5] 📑 Recherche automatique du sommaire...")
+    log_progress("[4/5] Recherche automatique du sommaire...")
     from .toc_detector import score_toc_page, parse_toc_texts, extract_toc_columns
     sommario_texts = []
     for p_num in range(2, min(12, total_pages + 1)):
         p_lines = page_lines.get(p_num, [])
         score = score_toc_page(p_lines, p_num, total_pages)
         if score >= 0.7:
-            log_progress(f"  [OK] Sommaire localisé sur la page {p_num} (score: {score:.2f})")
+            log_progress(f"[OK] Sommaire localisé sur la page {p_num} (score: {score:.2f})")
             p_bytes = archive.get_page_bytes(p_num - 1)
             page_img = Image.open(io.BytesIO(p_bytes))
             for col_lines in extract_toc_columns(

@@ -47,12 +47,30 @@ def _default_models_dir() -> Path:
     env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
     if env_dir:
         return Path(env_dir)
-    apps_root = Path(__file__).resolve().parents[4]
-    for app_name in ("transcript", "vision"):
-        cand = apps_root / app_name / "pipeline" / "models"
+
+    candidates: list[Path] = []
+    here = Path(__file__).resolve()
+    for anc in list(here.parents) + [Path.cwd()] + list(Path.cwd().parents):
+        candidates.append(anc / "transcript" / "pipeline" / "models")
+        candidates.append(anc / "DisneyComicsHub" / "apps" / "transcript" / "pipeline" / "models")
+        candidates.append(anc / "vision" / "pipeline" / "models")
+
+    # Standard local cache & project locations when installed in site-packages
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "archiving-helper" / "models")
+    candidates.extend([
+        Path.home() / ".cache" / "inducks-dbi" / "models",
+        Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "apps" / "transcript" / "pipeline" / "models",
+    ])
+
+    for cand in candidates:
+        if cand.exists() and (cand / "character_embeddings.npz").exists():
+            return cand
+    for cand in candidates:
         if cand.exists():
             return cand
-    return apps_root / "transcript" / "pipeline" / "models"
+    return Path.home() / ".cache" / "inducks-dbi" / "models"
 
 
 def _default_cover_index_path() -> Optional[Path]:
@@ -284,6 +302,34 @@ def detect_cover_characters(
         return _detect_via_external_python(image, idx, yolo, min_score)
     except Exception:
         return []
+
+
+def detect_characters_from_archive_story(
+    archive,
+    start_page: int,
+    page_count: int,
+    current_hero: str = "",
+    min_score: float = 0.78,
+) -> tuple[str, list[str], dict]:
+    """Detect story characters (`(hero, xapp_list, meta)`) from sampled archive pages."""
+    sample_pages = sorted({
+        max(1, start_page),
+        max(1, start_page + max(0, page_count - 1) // 2),
+    })
+    counts: dict[str, int] = {}
+    for p_num in sample_pages:
+        try:
+            img_bytes = archive.get_page_bytes(p_num - 1)
+        except Exception:
+            continue
+        for code in detect_cover_characters(img_bytes, min_score=min_score):
+            counts[code] = counts.get(code, 0) + 1
+    if not counts:
+        return current_hero, [], {}
+    # For multi-page stories, prefer characters seen or strong on splash; sort by frequency then code
+    xapp = sorted(counts.keys(), key=lambda c: (-counts[c], c))
+    hero = current_hero or (xapp[0] if len(xapp) == 1 else "")
+    return hero, xapp, {"counts": counts}
 
 
 def _artwork_crop(im, box=(0.1, 0.3, 0.9, 0.9)):
