@@ -145,16 +145,6 @@ def load_positions_from_db(issue_code: str) -> Dict[str, str]:
     return mapping
 
 
-def extract_page_hint(title: str, tags: Dict[str, str]) -> Optional[int]:
-    """Detect a page number hint in a title or tags (e.g. 'PAC.95', 'p.44')."""
-    m = re.search(r"\b(?:pa[cg]\.?\s*|page\s*|p\.\s*)(\d{1,4})\b", title, re.IGNORECASE)
-    if m:
-        val = int(m.group(1))
-        if 1 <= val <= 2000:
-            return val
-    return None
-
-
 def find_companion_archive(dbi_path: Path) -> Optional[Path]:
     """Find a matching companion archive (.cbz, .cbr, .pdf) in the same folder."""
     parent = dbi_path.parent
@@ -203,7 +193,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
 
         for s_idx in sample_indices:
             scan_page_num = s_idx + 1
-            sys.stdout.write(f"\r     ⏳ Analyse marge page scan {scan_page_num}/{total}... ")
+            sys.stdout.write(f"\rAnalyse marge page scan {scan_page_num}/{total}... ")
             sys.stdout.flush()
             # OCR margins only (top/bottom) for speed
             margin_lines = extract_margin_text(archive, s_idx)
@@ -231,7 +221,7 @@ def detect_scan_page_offset(archive_path: Path, max_samples: int = 4) -> Tuple[i
             most_common_diff, count = counts.most_common(1)[0]
             first_content_start = None
             if first_folio_info:
-                scan_num, f_num = first_folio_info
+                scan_num, _ = first_folio_info
                 # If the first folio is on scan_num (e.g. folio 5 on scan 7), the preceding content
                 # page (scan 6) starts at (scan_num - 1) + most_common_diff.
                 first_content_start = max(1, (scan_num - 1) + most_common_diff)
@@ -263,17 +253,17 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
                 if p > 8 and p not in candidate_pages:
                     candidate_pages.append(p)
 
-        say("  🔍 Recherche rapide du sommaire dans le scan...", "cyan")
+        say("Recherche rapide du sommaire dans le scan...", "cyan")
 
         for idx, p_num in enumerate(candidate_pages):
-            sys.stdout.write(f"\r     ⏳ [OCR] Contrôle page {p_num}/{total_p}... ")
+            sys.stdout.write(f"\r[OCR] Contrôle page {p_num}/{total_p}... ")
             sys.stdout.flush()
 
             full_lines = extract_page_text(archive, p_num - 1)
             score = score_toc_page(full_lines, p_num, total_p)
 
             if score >= 0.7:
-                sys.stdout.write(f"\r     ✅ Sommaire repéré à la page {p_num} (score: {score:.2f}) ! Extraction des entrées...\n")
+                sys.stdout.write(f"\rSommaire repéré à la page {p_num} (score: {score:.2f}) ! Extraction des entrées...\n")
                 sys.stdout.flush()
                 head_str = " ".join(full_lines[:12]).upper()
                 if "STORIE" in head_str and ("SERVIZI" in head_str or "RUBRICHE" in head_str):
@@ -298,7 +288,7 @@ def load_archive_sommario(archive_path: Path) -> Dict[str, int]:
                 if it.title and it.start_page:
                     mapping[normalize_title(it.title)] = it.start_page
     except Exception as e:
-        say(f"  [i] Notice archive / sommaire : {e}", "gray")
+        say(f"[i] Notice archive / sommaire : {e}", "gray")
     return mapping
 
 
@@ -338,16 +328,38 @@ def calculate_entry_pages(
         if norm_t and norm_t in archive_mapping:
             return archive_mapping[norm_t]
 
+        _PART_STOPWORDS = {
+            "delle", "della", "degli", "altre", "storie",
+            "prima", "seconda", "terza", "quarta",
+            "premiere", "deuxieme", "troisieme", "quatrieme",
+            "first", "second", "third", "fourth",
+            "erste", "zweite", "dritte", "vierte",
+            "partie", "parte", "teil", "deel", "capitulo",
+        }
         words = [
             w.lower()
             for w in re.findall(r"\b[a-zA-Z]{5,}\b", title)
-            if w.lower() not in ("delle", "della", "degli", "altre", "storie", "prima", "seconda")
+            if w.lower() not in _PART_STOPWORDS
         ]
 
+        _PART_LABEL_STEMS = ("part", "partie", "parte", "teil", "deel", "del", "osa", "tap", "capitulo", "episodio", "ep")
+        _PART_ORDINALS = {
+            "1": ("prima", "premiere", "first", "erste", "eerste"),
+            "2": ("seconda", "deuxieme", "second", "zweite", "tweede"),
+            "3": ("terza", "troisieme", "third", "dritte", "derde"),
+            "4": ("quarta", "quatrieme", "fourth", "vierte", "vierde"),
+        }
+
+        def _matches_part(key_norm: str, part_num: str) -> bool:
+            if any(f"{stem}{part_num}" in key_norm for stem in _PART_LABEL_STEMS):
+                return True
+            return any(ord_w in key_norm for ord_w in _PART_ORDINALS.get(part_num, ()))
+
         for k, p in archive_mapping.items():
-            if part == "1" and ("seconda" in k or "part2" in k):
-                continue
-            if part == "2" and ("prima" in k or "part1" in k) and "seconda" not in k:
+            if part in _PART_ORDINALS and any(
+                other != part and _matches_part(k, other) and not _matches_part(k, part)
+                for other in _PART_ORDINALS
+            ):
                 continue
 
             if length is not None and p in toc_lengths:
@@ -365,17 +377,9 @@ def calculate_entry_pages(
                     elif length is None or length > 5:
                         return p
 
-        if part in ("1", "2", "3", "4"):
-            part_keywords = {
-                "1": ("prima", "part1", "1"),
-                "2": ("seconda", "part2", "2"),
-                "3": ("terza", "part3", "3"),
-                "4": ("quarta", "part4", "4"),
-            }
+        if part in _PART_ORDINALS:
             for k, p in archive_mapping.items():
-                if any(kw in k for kw in part_keywords.get(part, [])):
-                    if part == "1" and "seconda" in k:
-                        continue
+                if _matches_part(k, part):
                     if length is not None and p in toc_lengths and abs(length - toc_lengths[p]) > 2:
                         continue
                     return p

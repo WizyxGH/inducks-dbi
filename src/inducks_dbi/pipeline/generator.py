@@ -76,7 +76,6 @@ _DEFAULT_GAME_TITLE_BY_LANG = {
 }
 _GENERIC_GAME_HEADERS = {"jeu", "jeux", "les jeux", "giochi", "games", "rätsel", "juegos", "jogos", "spelletjes", "quiz"}
 
-story_layout = determine_story_layout
 try:
     from src.core.console import paint_line, color_enabled, STYLES, RESET
 except ImportError:
@@ -848,7 +847,6 @@ def generate_issue_dbi(
     cover_entry_code = f"{issue_code}a"
     cover_cand = ""
     ref_cover_hero = ""
-    ref_cover_title = ""
     ref_cover_tags = {}
     if ref_issue and ref_issue.entries:
         for ref_e in ref_issue.entries:
@@ -861,8 +859,6 @@ def generate_issue_dbi(
                         cover_cand = sc
                 if ref_e.hero:
                     ref_cover_hero = ref_e.hero
-                if ref_e.title:
-                    ref_cover_title = ref_e.title
                 if ref_e.tags:
                     ref_cover_tags = dict(ref_e.tags)
                 break
@@ -1154,7 +1150,6 @@ def generate_issue_dbi(
     skipped: List[str] = []
     credited_issue = False  # le numéro imprime des crédits Disney sur ses histoires
     article_letter_idx = 2
-    story_seq_idx = 1
     total_items = len(sommario_items)
     locked_until_page = 0
 
@@ -1194,7 +1189,6 @@ def generate_issue_dbi(
         if start_p == cover_sketch_p or start_p < locked_until_page or start_p > total_pages or it.item_type == "other":
             continue
 
-        pct = int(((i + 1) / max(1, total_items)) * 100)
         if sys.stdout.isatty():
             msg = f"\r  \033[90m• Analyse histoire {i+1}/{total_items} (p.{start_p:03d})...\033[0m" if color_enabled() else f"\r  • Analyse histoire {i+1}/{total_items} (p.{start_p:03d})..."
             print(msg, end="", flush=True)
@@ -1414,7 +1408,6 @@ def generate_issue_dbi(
             # Unidentified story: leave code empty (xe11: "the storycode field can be entirely empty"),
             # never fabricate a fake code.
             resolved_storycode = resolved_storycode or ""
-            story_seq_idx += 1
 
             # Recover or clean OCR-garbled title from Inducks entry_titles/stories when storycode is known
             if resolved_storycode and not matched_by_ref:

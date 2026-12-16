@@ -66,17 +66,6 @@ class InducksDb:
         except Exception:
             return None
 
-    def get_part_lengths(self, story_code: str, total_pages: int) -> Optional[List[int]]:
-        """Return the official part page-count split for a story via story_rules."""
-        conn = self.get_official_conn()
-        if not conn:
-            return None
-        try:
-            from inducks_dbi.story_rules import part_lengths
-            return part_lengths(lambda sql, params=(): conn.execute(sql, params).fetchall(), story_code, total_pages)
-        except Exception:
-            return None
-
     def find_publication_by_title(self, raw_title: str) -> Optional[str]:
         """Resolves a publication title (any script) to the most recent matching publicationcode."""
         cleaned = re.sub(r"\.(?:cbz|cbr|pdf|zip|rar)$", "", (raw_title or "").strip(), flags=re.I)

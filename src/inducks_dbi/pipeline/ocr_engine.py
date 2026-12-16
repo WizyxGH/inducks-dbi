@@ -126,7 +126,7 @@ def get_ocr(lang: Optional[str] = None, silent: bool = False):
     target_lang = _resolve_paddle_lang(lang)
     if target_lang not in _OCR_INSTANCES:
         if not silent:
-            print(f"  ⏳ Initialisation du moteur PaddleOCR (lang={target_lang})...", flush=True)
+            print(f"Initialisation du moteur PaddleOCR (lang={target_lang})...", flush=True)
         import logging
         import paddleocr
         from paddleocr import PaddleOCR
@@ -251,23 +251,6 @@ def extract_page_text(archive, page_idx: int) -> List[str]:
         raw = archive.get_page_bytes(page_idx)
         img = Image.open(io.BytesIO(raw))
         return run_ocr_on_pil(img)
-    except Exception:
-        return []
-
-
-def extract_header_text(archive, page_idx: int, header_ratio: float = 0.25) -> List[str]:
-    """
-    Extrait uniquement le texte de l'en-tête (haut de page).
-    Idéal pour repérer rapidement les mots-clés 'SOMMARIO', 'CONTENTS', etc.
-    4x à 5x plus rapide qu'une reconnaissance pleine page.
-    """
-    try:
-        raw = archive.get_page_bytes(page_idx)
-        img = Image.open(io.BytesIO(raw))
-        w, h = img.size
-        header_h = max(50, int(h * header_ratio))
-        header_crop = img.crop((0, 0, w, header_h))
-        return run_ocr_on_pil(header_crop)
     except Exception:
         return []
 
