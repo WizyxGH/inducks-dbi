@@ -913,7 +913,7 @@ def generate_issue_dbi(
         cover_title = cand_album_title
     if not cover_title and not ref_cover_has_entry:
         from .metadata_extractor import is_known_publisher, extract_publisher_from_text
-        cover_lines = ocr_bytes_region(cover_bytes, max_dim=1200, lang=issue_ocr_lang)
+        cover_lines = _cover_ocr_lines(cover_bytes, issue_ocr_lang, max_dim=1200)
         for cl in reversed(cover_lines):
             cl_clean = cl.strip(" '\"-:,.")
             if is_known_publisher(cl_clean):
@@ -933,7 +933,7 @@ def generate_issue_dbi(
     # Detect character appearances (xapp / hero) on the cover when not provided by reference
     if not ref_cover_has_entry and not cover_tags.get("xapp"):
         if not cover_lines:
-            cover_lines = ocr_bytes_region(cover_bytes, max_dim=1200, lang=pub_code.split("/")[0].lower())
+            cover_lines = _cover_ocr_lines(cover_bytes, pub_code.split("/")[0].lower(), max_dim=1200)
         if cover_lines:
             from .character_detector import detect_characters_for_story
             c_lang = pub_code.split("/")[0].lower()
@@ -1037,19 +1037,19 @@ def generate_issue_dbi(
             msg = f"\r  \033[90m• Page {p_num}/{total_pages} : {len(coded)} histoire(s) à code imprimé\033[0m   " if color_enabled() else f"\r  • Page {p_num}/{total_pages} : {len(coded)} histoire(s) à code imprimé   "
             print(msg, end="", flush=True)
         p_bytes = archive.get_page_bytes(p_num - 1)
-        page_img = Image.open(io.BytesIO(p_bytes))
         info = extract_splash_info(p_bytes, p_num, db, lines=page_lines[p_num])
         # Strip or gag on a game page: tiny printed codes can be missed on full-page OCR.
         # If a Disney credit line is seen without a code, re-OCR zoomed bottom/top bands.
         if not info.get("story_code") and CREDIT_LINE.search(" ".join(page_lines[p_num])):
-            w, h = page_img.size
-            for box in ((0, int(h * 0.65), w, h), (0, 0, w, int(h * 0.35))):
-                band = page_img.crop(box)
-                zoom = run_ocr_on_pil(band.resize((band.width * 2, band.height * 2)), max_dim=band.width * 2)
-                info = extract_splash_info(p_bytes, p_num, db, lines=page_lines[p_num] + zoom)
-                if info.get("story_code"):
-                    page_lines[p_num] += zoom
-                    break
+            with Image.open(io.BytesIO(p_bytes)) as page_img:
+                w, h = page_img.size
+                for box in ((0, int(h * 0.65), w, h), (0, 0, w, int(h * 0.35))):
+                    band = page_img.crop(box)
+                    zoom = run_ocr_on_pil(band.resize((band.width * 2, band.height * 2)), max_dim=band.width * 2)
+                    info = extract_splash_info(p_bytes, p_num, db, lines=page_lines[p_num] + zoom)
+                    if info.get("story_code"):
+                        page_lines[p_num] += zoom
+                        break
         # A repeated code on subsequent pages does not start a new story,
         # unless an episode/part marker or end-of-episode marker on the previous page signals a mini-episode.
         code_key = info.get("story_code") or info.get("printed_code")
@@ -1219,6 +1219,7 @@ def generate_issue_dbi(
         final_title = it.title
         resolved_storycode = None
         final_layout = "3"
+        broken = " "
 
         page_cls = classify_entry_type(
             start_img_bytes,
@@ -1858,7 +1859,7 @@ def _finalize_and_export_issue(
 ) -> Tuple[DbiIssue, str, str]:
     """Finalize cover, assign entry codes, export .dbi/.json/.fsb/.dbs, and run Dizni."""
     # Cover title (xe10): matched as logo on the featured story's first page.
-    cover_text = " ".join(run_ocr_on_pil(Image.open(io.BytesIO(cover_bytes)), max_dim=1875, lang=pub_code.split("/")[0].lower()))
+    cover_text = " ".join(_cover_ocr_lines(cover_bytes, pub_code.split("/")[0].lower(), max_dim=1875))
     best_entry, best_title = None, ""
     for entry, page in zip(issue.entries[1:], entry_pages[1:]):
         found = logo_title(page_lines.get(page, []), cover_text)
@@ -1933,6 +1934,25 @@ def _finalize_and_export_issue(
     return issue, dbi_path, json_path
 
 
+_COVER_OCR_CACHE: Dict[Tuple[int, str], List[str]] = {}
+_HTTP_SESSION: Optional[requests.Session] = None
+
+
+def _cover_ocr_lines(cover_bytes: bytes, lang: str, max_dim: int = 1200) -> List[str]:
+    key = (hash(cover_bytes), lang)
+    if key not in _COVER_OCR_CACHE:
+        _COVER_OCR_CACHE[key] = ocr_bytes_region(cover_bytes, max_dim=max_dim, lang=lang)
+    return _COVER_OCR_CACHE[key]
+
+
+def _get_http_session() -> requests.Session:
+    global _HTTP_SESSION
+    if _HTTP_SESSION is None:
+        _HTTP_SESSION = requests.Session()
+        _HTTP_SESSION.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    return _HTTP_SESSION
+
+
 def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[str], issue: str) -> Optional[str]:
     """Story code matched by image (inducks-dbi): `kind` 'cover' = reprinted cover, 'page' = story
     from its first page. Returns None if no clear match or if cache lacks entry tables."""
@@ -1942,8 +1962,7 @@ def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[s
         query = lambda sql, params=(): conn.execute(sql, params).fetchall()  # noqa: E731
         if not query("SELECT 1 FROM sqlite_master WHERE name = 'inducks_entryurl'"):
             return None
-        session = requests.Session()
-        session.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        session = _get_http_session()
         fail_count = 0
 
         def fetch(url: str) -> Optional[bytes]:
@@ -1959,6 +1978,12 @@ def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[s
             except Exception:
                 fail_count += 1
                 return None
+
+        if kind == "page":
+            from inducks_dbi.vision.vision import find_story_by_embedding
+            emb_code, _ = find_story_by_embedding(image)
+            if emb_code:
+                return emb_code
 
         find = find_cover_code if kind == "cover" else find_story_code
         code = find(query, image, [c for c in story_codes if c and c != "?"], fetch,

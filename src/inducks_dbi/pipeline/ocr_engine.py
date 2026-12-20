@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import List, Tuple, Optional
 from PIL import Image
 
+from .paddle_runtime import prepare_paddle_runtime
+
 try:
     sys.path.insert(0, str(Path.cwd()))
     from src.core.cover_analyzer import _texts_of  # noqa: E402
@@ -121,54 +123,75 @@ def detect_ocr_lang(text: str = "", pub_code: str = "") -> str:
     return "latin"
 
 
-def get_ocr(lang: Optional[str] = None, silent: bool = False):
+_V6_GPU_LANGS = {"fr", "it", "en", "es", "pt", "german", "ch", "japan"}
+
+
+def _use_gpu_for_lang(target_lang: str) -> bool:
+    if os.environ.get("DBI_OCR_CPU") or target_lang not in _V6_GPU_LANGS:
+        return False
+    try:
+        prepare_paddle_runtime()
+        import paddle
+        return bool(paddle.device.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0)
+    except Exception:
+        return False
+
+
+def _build_paddle_ocr(target_lang: str, *, use_gpu: bool):
+    import logging
+    prepare_paddle_runtime()
+    import paddleocr
+    from paddleocr import PaddleOCR
+
+    logging.getLogger("ppocr").setLevel(logging.WARNING)
+    major = int(str(getattr(paddleocr, "__version__", "3")).split(".")[0] or 3)
+    if major >= 3 and hasattr(PaddleOCR, "predict"):
+        common_kwargs = dict(
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+            device="gpu:0" if use_gpu else "cpu",
+        )
+    else:
+        common_kwargs = dict(
+            ocr_version="PP-OCRv4",
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+            enable_mkldnn=False,
+            use_gpu=use_gpu,
+            show_log=False,
+        )
+    try:
+        return PaddleOCR(lang=target_lang, **common_kwargs)
+    except Exception:
+        if use_gpu:
+            common_kwargs["device" if "device" in common_kwargs else "use_gpu"] = "cpu" if "device" in common_kwargs else False
+        try:
+            return PaddleOCR(lang=target_lang, **common_kwargs)
+        except Exception:
+            return PaddleOCR(lang="en", **common_kwargs)
+
+
+def get_ocr(lang: Optional[str] = None, silent: bool = False, force_cpu: bool = False):
     global _OCR_INSTANCES
+    prepare_paddle_runtime()
     target_lang = _resolve_paddle_lang(lang)
-    if target_lang not in _OCR_INSTANCES:
+    cache_key = (target_lang, force_cpu)
+    if cache_key not in _OCR_INSTANCES:
         if not silent:
             print(f"Initialisation du moteur PaddleOCR (lang={target_lang})...", flush=True)
-        import logging
-        import paddleocr
-        from paddleocr import PaddleOCR
-
-        logging.getLogger("ppocr").setLevel(logging.WARNING)
-        # Ultra-fast pipeline without unnecessary document rotation/unwarping
-        # Note: enable_mkldnn=False prevents oneDNN memory exhaustion on Windows during long batch runs.
-        major = int(str(getattr(paddleocr, "__version__", "3")).split(".")[0] or 3)
-        if major >= 3 and hasattr(PaddleOCR, "predict"):
-            # Let PaddleOCR 3.x pick PP-OCRv6 (medium) for supported languages (fr, it, en, es, pt, german, ch, japan...)
-            # and PP-OCRv5 for non-v6 scripts (el, ru, ar, korean, th, latin).
-            common_kwargs = dict(
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                text_det_limit_side_len=960,
-                device="cpu",
-            )
-        else:
-            common_kwargs = dict(
-                ocr_version="PP-OCRv4",
-                use_doc_orientation_classify=False,
-                use_doc_unwarping=False,
-                use_textline_orientation=False,
-                text_det_limit_side_len=960,
-                enable_mkldnn=False,
-                use_gpu=False,
-                show_log=False,
-            )
-        try:
-            instance = PaddleOCR(lang=target_lang, **common_kwargs)
-        except Exception:
-            instance = PaddleOCR(lang="en", **common_kwargs)
-        _OCR_INSTANCES[target_lang] = instance
+        use_gpu = False if force_cpu else _use_gpu_for_lang(target_lang)
+        _OCR_INSTANCES[cache_key] = _build_paddle_ocr(target_lang, use_gpu=use_gpu)
         if not silent:
             print("  ✅ Moteur OCR prêt.", flush=True)
-    return _OCR_INSTANCES[target_lang]
+    return _OCR_INSTANCES[cache_key]
 
 
 def run_ocr_on_pil(img: Image.Image, max_dim: int = 1200, silent: bool = False, lang: Optional[str] = None) -> List[str]:
     """Runs PaddleOCR on a PIL image and returns list of recognized text strings."""
     lang = lang or _DEFAULT_OCR_LANG
+    max_dim = min(max_dim, 1600)
     img_rgb = img.convert("RGB")
     w, h = img_rgb.size
     if max(w, h) > max_dim:
@@ -178,17 +201,6 @@ def run_ocr_on_pil(img: Image.Image, max_dim: int = 1200, silent: bool = False, 
     try:
         return _texts_of(get_ocr(lang=lang, silent=silent), img_rgb)
     except Exception as err:
-        err_low = str(err).lower()
-        if "memory" in err_low or "mkldnn" in err_low or "allocate" in err_low:
-            # Reinitialize OCR instance on memory exhaustion or oneDNN descriptor failure
-            import gc
-            _OCR_INSTANCES.clear()
-            gc.collect()
-            try:
-                return _texts_of(get_ocr(lang=lang, silent=True), img_rgb)
-            except Exception as retry_err:
-                print(f"  [!] OCR impossible après réessai : {retry_err}", file=sys.stderr, flush=True)
-                return []
         print(f"  [!] OCR impossible : {err}", file=sys.stderr, flush=True)
         return []
 
@@ -295,23 +307,25 @@ from ..paths import inducks_cache_dir
 OCR_CACHE_DIR = inducks_cache_dir() / ".ocr_cache"
 
 
+def _ocr_page_from_archive(archive, p: int, lang: str) -> List[str]:
+    """Read and OCR a single 1-indexed page from an already-open LazyArchive."""
+    raw_b = archive.get_page_bytes(p - 1)
+    with Image.open(io.BytesIO(raw_b)) as img:
+        return run_ocr_on_pil(img, max_dim=1024, lang=lang, silent=True)
+
+
 def _page_worker(args):
-    """Worker function: opens the archive and OCRs pages at 1400px resolution."""
+    """Worker function: opens the archive and OCRs pages at 1024px resolution."""
     os.environ["FLAGS_use_mkldnn"] = "0"
     os.environ["PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT"] = "0"
     os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
     archive_path, pages, lang = args if len(args) == 3 else (*args, "it")
     from .archive_loader import LazyArchive
     archive = LazyArchive(archive_path)
-    out = {}
-    for p in pages:
-        raw_b = archive.get_page_bytes(p - 1)
-        img = Image.open(io.BytesIO(raw_b))
-        # 1400px max dimension: 3-4x faster than full resolution
-        out[p] = run_ocr_on_pil(img, max_dim=1024, lang=lang, silent=True)
-        img.close()
-    archive.close()
-    return out
+    try:
+        return {p: _ocr_page_from_archive(archive, p, lang) for p in pages}
+    finally:
+        archive.close()
 
 
 def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[str] = None) -> dict:
@@ -368,23 +382,28 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
         except (BrokenProcessPool, MemoryError, OSError) as err:
             print(f"\n  [!] Worker OCR interrompu ({type(err).__name__}), reprise séquentielle sécurisée...", file=sys.stderr, flush=True)
 
-    # Sequential fallback for remaining pages (or when workers == 1)
+    # Sequential fallback: open the archive ONCE for all remaining pages
     remaining = [p for p in pages if p not in cached]
     if remaining:
         import gc
-        for idx, p in enumerate(remaining, 1):
-            try:
-                cached.update(_page_worker((archive_path, [p], lang)))
-            except Exception as err:
-                print(f"\n  [!] Page {p} ignorée après erreur OCR : {err}", file=sys.stderr, flush=True)
-                cached[p] = []
-            if idx % 20 == 0:
-                gc.collect()
-            done = sum(1 for pg in pages if pg in cached)
-            if done % 4 == 0 or p == remaining[-1]:
-                _save_cache()
-            if on_page:
-                on_page(done, len(pages))
+        from .archive_loader import LazyArchive
+        archive = LazyArchive(archive_path)
+        try:
+            for idx, p in enumerate(remaining, 1):
+                try:
+                    cached[p] = _ocr_page_from_archive(archive, p, lang)
+                except Exception as err:
+                    print(f"\n  [!] Page {p} ignorée après erreur OCR : {err}", file=sys.stderr, flush=True)
+                    cached[p] = []
+                if idx % 20 == 0:
+                    gc.collect()
+                done = sum(1 for pg in pages if pg in cached)
+                if idx % 16 == 0 or p == remaining[-1]:
+                    _save_cache()
+                if on_page:
+                    on_page(done, len(pages))
+        finally:
+            archive.close()
 
     _save_cache()
     return {p: cached.get(p, []) for p in pages}

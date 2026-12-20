@@ -115,6 +115,12 @@ def _default_cover_index_path() -> Optional[Path]:
     return cov_path if cov_path.exists() else None
 
 
+def _default_story_index_path() -> Optional[Path]:
+    env_st = os.environ.get("INDUCKS_STORY_INDEX_PATH")
+    st_path = Path(env_st) if env_st else (_default_models_dir() / "story_embeddings.npz")
+    return st_path if st_path.exists() else None
+
+
 def _default_model_paths() -> tuple[Optional[Path], Optional[Path]]:
     """Locates character_embeddings.npz and yolov8n.pt from env, local apps/vision, or WizyxGH/vision release."""
     env_idx = os.environ.get("INDUCKS_VISION_INDEX_PATH")
@@ -361,21 +367,15 @@ def detect_characters_from_archive_story(
     return hero, xapp, {"counts": counts}
 
 
-def _artwork_crop(im, box=(0.1, 0.3, 0.9, 0.9)):
-    """Crops out the magazine logo band and outer margins, matching covers.ARTWORK."""
-    w, h = im.size
-    return im.crop((int(box[0] * w), int(box[1] * h), int(box[2] * w), int(box[3] * h)))
-
-
 class CoverEmbeddingIndex:
-    """Global DINOv2 cosine-similarity index over Inducks cover scans (What-The-Duck style)."""
+    """Global DINOv2 cosine-similarity index over Inducks cover or story first-page scans."""
 
     def __init__(self, index_path: Path):
         import numpy as np
 
         self.np = np
         data = np.load(str(index_path), allow_pickle=True)
-        self.embeddings = data["embeddings"]
+        self.embeddings = data["embeddings"].astype(np.float32)
         self.storycodes = data["storycodes"].tolist()
         norms = np.linalg.norm(self.embeddings, axis=1, keepdims=True)
         self.norm_embeddings = self.embeddings / np.maximum(norms, 1e-8)
@@ -390,20 +390,20 @@ class CoverEmbeddingIndex:
         else:
             im = Image.open(image).convert("RGB")
 
-        crop = _artwork_crop(im)
-        tensor = self.transform(crop).unsqueeze(0).to(self.device)
+        tensor = self.transform(im).unsqueeze(0).to(self.device)
         with torch.no_grad():
             emb = self.model(tensor).cpu().numpy()[0]
         emb = emb / max(float(self.np.linalg.norm(emb)), 1e-8)
         sims = self.np.dot(self.norm_embeddings, emb)
 
-        top_k = self.np.argsort(sims)[::-1][:20]
         best_by_code: dict[str, float] = {}
-        for idx in top_k:
+        for idx in self.np.argsort(sims)[::-1]:
             code = str(self.storycodes[idx]).strip()
-            score = round(float(sims[idx]), 3)
-            if code and score > best_by_code.get(code, 0.0):
-                best_by_code[code] = score
+            if not code or code in best_by_code:
+                continue
+            best_by_code[code] = round(float(sims[idx]), 3)
+            if len(best_by_code) >= 10:
+                break
 
         ranked = sorted(((score, code) for code, score in best_by_code.items()), reverse=True)
         if ranked and ranked[0][0] >= min_score and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= min_margin):
@@ -411,14 +411,12 @@ class CoverEmbeddingIndex:
         return None, ranked
 
 
-def find_cover_by_embedding(
+def _find_by_embedding(
     image: Union[bytes, str, Path],
-    index_path: Optional[Union[str, Path]] = None,
-    min_score: float = 0.84,
-    min_margin: float = 0.04,
+    idx: Optional[Path],
+    min_score: float,
+    min_margin: float,
 ) -> tuple[Optional[str], list[tuple[float, str]]]:
-    """Matches a cover image against the global DINOv2 cover index (if built)."""
-    idx = Path(index_path) if index_path else _default_cover_index_path()
     if not idx or not idx.exists():
         return None, []
     try:
@@ -432,78 +430,125 @@ def find_cover_by_embedding(
         return None, []
 
 
-def build_cover_index(
-    query,
+def find_cover_by_embedding(
+    image: Union[bytes, str, Path],
+    index_path: Optional[Union[str, Path]] = None,
+    min_score: float = 0.84,
+    min_margin: float = 0.04,
+) -> tuple[Optional[str], list[tuple[float, str]]]:
+    """Matches a cover image against the global DINOv2 cover index (if built)."""
+    idx = Path(index_path) if index_path else _default_cover_index_path()
+    return _find_by_embedding(image, idx, min_score, min_margin)
+
+
+def find_story_by_embedding(
+    image: Union[bytes, str, Path],
+    index_path: Optional[Union[str, Path]] = None,
+    min_score: float = 0.84,
+    min_margin: float = 0.04,
+) -> tuple[Optional[str], list[tuple[float, str]]]:
+    """Matches a story's first page against the global DINOv2 story index (if built)."""
+    idx = Path(index_path) if index_path else _default_story_index_path()
+    return _find_by_embedding(image, idx, min_score, min_margin)
+
+
+def _build_embedding_index(
+    rows: list[tuple[str, str]],
     fetch,
     output_path: Union[str, Path],
-    limit: int = 20000,
+    *,
+    label: str = "cover-index",
     log=print,
     workers: int = 12,
     batch_size: int = 64,
     resume: bool = True,
+    float16: bool = False,
 ) -> int:
-    """Builds or resumes ``cover_embeddings.npz`` using overlapped prefetching, batched DINOv2, and checkpoints."""
+    """Shared streaming builder for cover/story DINOv2 ``.npz`` indexes with checkpoints."""
+    from collections import Counter
     from concurrent.futures import ThreadPoolExecutor
     import queue
     import threading
     import time
+    import warnings
     import numpy as np
     import torch
     from PIL import Image
 
+    warnings.filterwarnings("ignore", message="Corrupt EXIF data", module=r"PIL\.")
+
     out_path = Path(output_path)
     ckpt_path = out_path.with_suffix(".ckpt.npz")
+    save_dtype = np.float16 if float16 else np.float32
 
     embs = []
     codes: list[str] = []
-    seen_codes: set[str] = set()
+    seen_counts: Counter[str] = Counter()
     if resume:
         src_ckpt = ckpt_path if ckpt_path.exists() else (out_path if out_path.exists() else None)
         if src_ckpt is not None:
             try:
-                prev = np.load(str(src_ckpt), allow_pickle=True)
-                prev_embs = prev["embeddings"].astype(np.float32)
-                prev_codes = [str(c) for c in prev["storycodes"].tolist()]
+                with np.load(str(src_ckpt), allow_pickle=True) as prev:
+                    prev_embs = prev["embeddings"].astype(save_dtype)
+                    prev_codes = [str(c) for c in prev["storycodes"].tolist()]
                 if len(prev_embs) == len(prev_codes) and len(prev_codes) > 0:
                     embs.append(prev_embs)
                     codes.extend(prev_codes)
-                    seen_codes = set(prev_codes)
-                    log(f"[cover-index] Reprise depuis {src_ckpt.name} : {len(codes)} couvertures déjà indexées")
+                    seen_counts = Counter(prev_codes)
+                    log(f"[{label}] Reprise depuis {src_ckpt.name} : {len(codes)} entrées déjà indexées")
             except Exception:
                 pass
 
-    sql = (
-        "SELECT e.storycode, e.url FROM inducks_entryurl e "
-        "JOIN inducks_entry en ON en.entrycode = e.entrycode "
-        "WHERE e.sitecode = 'webusers' AND e.pagenumber = '1' AND en.position = 'a' "
-        "AND e.storycode IS NOT NULL AND e.storycode <> '' "
-        "ORDER BY e.url DESC"
-    )
-    rows = query(f"{sql} LIMIT ?", (limit,)) if limit and limit > 0 else query(sql)
-    rows = [r for r in (rows or []) if str(r[0]) not in seen_codes]
-    if not rows:
+    pending: list[tuple[str, str]] = []
+    for sc, url_path in rows:
+        sc_str = str(sc)
+        if seen_counts[sc_str] > 0:
+            seen_counts[sc_str] -= 1
+            continue
+        pending.append((sc_str, url_path))
+
+    if not pending:
         if embs and ckpt_path.exists() and not out_path.exists():
             np.savez_compressed(str(out_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
-            ckpt_path.unlink(missing_ok=True)
+            try:
+                ckpt_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return len(codes)
 
     model, transform, device = _get_dinov2()
+    if device == "cpu" and batch_size > 32:
+        batch_size = 32
+
+    err_samples = 0
+    err_lock = threading.Lock()
 
     def _fetch_one(row):
+        nonlocal err_samples
         from .covers import scan_url
 
         sc, url_path = row
         url = scan_url(url_path)
-        try:
-            data = fetch(url)
-            if not data:
+        for attempt in range(2):
+            try:
+                data = fetch(url)
+                if not data:
+                    return None
+                with Image.open(io.BytesIO(data)) as raw_im:
+                    im = raw_im.convert("RGB")
+                del data
+                return sc, transform(im)
+            except Exception as err:
+                if attempt == 0 and any(k in str(err) for k in ("429", "502", "503", "504", "timed out", "Connection")):
+                    time.sleep(1.5)
+                    continue
+                with err_lock:
+                    if err_samples < 5:
+                        err_samples += 1
+                        log(f"[{label}] fetch error ({url_path}): {type(err).__name__}: {err}")
                 return None
-            im = Image.open(io.BytesIO(data)).convert("RGB")
-            return sc, transform(_artwork_crop(im))
-        except Exception:
-            return None
 
-    total = len(rows)
+    total = len(pending)
     batch_q: queue.Queue = queue.Queue(maxsize=3)
     stop_event = threading.Event()
 
@@ -513,7 +558,7 @@ def build_cover_index(
                 for i in range(0, total, batch_size):
                     if stop_event.is_set():
                         break
-                    chunk = rows[i:i + batch_size]
+                    chunk = pending[i:i + batch_size]
                     futs = [pool.submit(_fetch_one, r) for r in chunk]
                     tensors = []
                     chunk_codes = []
@@ -545,22 +590,33 @@ def build_cover_index(
             done, chunk_codes, batch_t = item
             batch_idx += 1
             if batch_t is not None:
+                # Cap CPU forward micro-batch to avoid attention buffer OOM on long runs
+                micro_bs = 16 if str(device) == "cpu" else len(batch_t)
                 with torch.inference_mode():
-                    out = torch.nn.functional.normalize(model(batch_t.to(device)), p=2, dim=1)
-                    embs.append(out.cpu().numpy().astype(np.float32))
+                    for s0 in range(0, len(batch_t), micro_bs):
+                        sub = batch_t[s0:s0 + micro_bs].to(device)
+                        out = torch.nn.functional.normalize(model(sub), p=2, dim=1)
+                        embs.append(out.cpu().numpy().astype(save_dtype))
+                        del sub, out
+                del batch_t
                 codes.extend(chunk_codes)
                 new_since_ckpt += len(chunk_codes)
 
             if new_since_ckpt >= 2560:
+                import gc
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                np.savez(str(ckpt_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
+                merged = np.vstack(embs)
+                embs = [merged]
+                np.savez(str(ckpt_path), embeddings=merged, storycodes=np.array(codes))
+                del merged
                 new_since_ckpt = 0
+                gc.collect()
 
             if done == total or batch_idx % 5 == 0:
                 dt = max(0.1, time.perf_counter() - t_start)
                 rate = done / dt
                 eta_min = (total - done) / max(rate, 0.01) / 60.0
-                log(f"[cover-index] {done}/{total} ({len(codes)} total | {rate:.1f} img/s | ETA ~{eta_min:.0f} min)")
+                log(f"[{label}] {done}/{total} ({len(codes)} total | {rate:.1f} img/s | ETA ~{eta_min:.0f} min)")
     finally:
         stop_event.set()
         prod_thread.join(timeout=5.0)
@@ -570,6 +626,103 @@ def build_cover_index(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(str(out_path), embeddings=np.vstack(embs), storycodes=np.array(codes))
-    ckpt_path.unlink(missing_ok=True)
-    log(f"[cover-index] Saved {len(codes)} cover embeddings to {out_path}")
+    try:
+        ckpt_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    log(f"[{label}] Saved {len(codes)} embeddings to {out_path}")
     return len(codes)
+
+
+def _has_sv_kind(query) -> bool:
+    try:
+        cols = query("PRAGMA table_info(inducks_storyversion)") or []
+        return any(str(c[1]).lower() == "kind" for c in cols)
+    except Exception:
+        return False
+
+
+def build_cover_index(
+    query,
+    fetch,
+    output_path: Union[str, Path],
+    limit: int = 0,
+    log=print,
+    workers: int = 12,
+    batch_size: int = 64,
+    resume: bool = True,
+) -> int:
+    """Builds or resumes ``cover_embeddings.npz`` over all matching Inducks cover scans."""
+    has_kind = _has_sv_kind(query)
+    if has_kind:
+        sql = (
+            "SELECT COALESCE(NULLIF(e.storycode, ''), sv.storycode) AS sc, e.url "
+            "FROM inducks_entryurl e "
+            "JOIN inducks_entry en ON en.entrycode = e.entrycode "
+            "LEFT JOIN inducks_storyversion sv ON sv.storyversioncode = en.storyversioncode "
+            "WHERE e.sitecode = 'webusers' AND e.pagenumber = '1' "
+            "AND (en.position = 'a' OR sv.kind = 'c') "
+            "AND COALESCE(NULLIF(e.storycode, ''), sv.storycode, '') <> '' "
+            "ORDER BY (en.storyversioncode = COALESCE(NULLIF(e.storycode, ''), sv.storycode)) DESC, e.url DESC"
+        )
+    else:
+        sql = (
+            "SELECT e.storycode, e.url FROM inducks_entryurl e "
+            "JOIN inducks_entry en ON en.entrycode = e.entrycode "
+            "WHERE e.sitecode = 'webusers' AND e.pagenumber = '1' AND en.position = 'a' "
+            "AND e.storycode IS NOT NULL AND e.storycode <> '' "
+            "ORDER BY (en.storyversioncode = e.storycode) DESC, e.url DESC"
+        )
+    rows = query(f"{sql} LIMIT ?", (limit,)) if limit and limit > 0 else query(sql)
+    all_rows = [(str(sc), url_path) for sc, url_path in (rows or [])]
+    return _build_embedding_index(
+        all_rows, fetch, output_path,
+        label="cover-index", log=log, workers=workers, batch_size=batch_size,
+        resume=resume, float16=False,
+    )
+
+
+def build_story_index(
+    query,
+    fetch,
+    output_path: Union[str, Path],
+    limit: int = 0,
+    max_per_story: int = 0,
+    log=print,
+    workers: int = 12,
+    batch_size: int = 64,
+    resume: bool = True,
+) -> int:
+    """Builds ``story_embeddings.npz`` in float16 (``max_per_story=0`` indexes all matching scans)."""
+    has_kind = _has_sv_kind(query)
+    kind_filter = "AND sv.kind = 'n' " if has_kind else ""
+    sql = (
+        "SELECT sv.storycode, e.url, COALESCE(sv.rowsperpage, '') "
+        "FROM inducks_entryurl e "
+        "JOIN inducks_entry en ON en.entrycode = e.entrycode "
+        "JOIN inducks_storyversion sv ON sv.storyversioncode = en.storyversioncode "
+        f"WHERE e.sitecode = 'webusers' AND e.pagenumber = '1' AND en.position <> 'a' {kind_filter}"
+        "AND sv.storycode IS NOT NULL AND sv.storycode <> '' "
+        "ORDER BY (sv.storyversioncode = sv.storycode) DESC, e.url DESC"
+    )
+    raw = query(sql) or []
+    if max_per_story and max_per_story > 0:
+        seen_layouts: dict[str, set[str]] = {}
+        selected: list[tuple[str, str]] = []
+        for sc, url_path, rows_per_page in raw:
+            sc_str = str(sc)
+            rpp = str(rows_per_page or "")
+            layouts = seen_layouts.setdefault(sc_str, set())
+            if len(layouts) >= max_per_story or rpp in layouts:
+                continue
+            layouts.add(rpp)
+            selected.append((sc_str, url_path))
+            if limit and limit > 0 and len(selected) >= limit:
+                break
+    else:
+        selected = [(str(sc), url_path) for sc, url_path, _ in (raw[:limit] if limit and limit > 0 else raw)]
+    return _build_embedding_index(
+        selected, fetch, output_path,
+        label="story-index", log=log, workers=workers, batch_size=batch_size,
+        resume=resume, float16=True,
+    )
