@@ -31,6 +31,13 @@ generator = [
 ]
 dev = ["ruff>=0.4", "vulture>=2.11"]
 
+[project.scripts]
+inducks-dbi = "inducks_dbi.pipeline.generator:main"
+inducks-dbi-fix = "inducks_dbi.tools.dbi_fix:main"
+inducks-dbi-check = "inducks_dbi.tools.dizni_check:main"
+inducks-dbi-consolidate = "inducks_dbi.tools.consolidate_dbi:main"
+inducks-dbi-reindex = "inducks_dbi.tools.reindex_pages:main"
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

@@ -1906,7 +1906,7 @@ def _finalize_and_export_issue(
     dim_bar = (STYLES["dim"] + "=" * 55 + RESET) if color_enabled() else "=" * 55
     sub_bar = (STYLES["dim"] + "-" * 55 + RESET) if color_enabled() else "-" * 55
     print(f"\n{dim_bar}", flush=True)
-    print(paint_line("  [*] 📄 APERÇU DE L'INDEX .DBI GÉNÉRÉ"), flush=True)
+    print(paint_line("  [*] APERÇU DE L'INDEX .DBI GÉNÉRÉ"), flush=True)
     print(f"{dim_bar}", flush=True)
     print(colorize_dbi(issue.format_dbi().strip()), flush=True)
     print(f"{dim_bar}\n", flush=True)
@@ -1914,7 +1914,7 @@ def _finalize_and_export_issue(
     if mode_audit and ref_issue:
         _print_audit_comparison(issue, ref_issue, pub_code, issue_num, total_pages, dim_bar, sub_bar)
 
-    log_progress("[5/5] ⚙️ Formatage Bolderbast 52 colonnes & DuMILi JSON...")
+    log_progress("[5/5] Formatage Bolderbast 52 colonnes & DuMILi JSON...")
     dbi_path, json_path = _finalize_dbi_outputs(
         issue=issue,
         pub_code=pub_code,
@@ -1996,7 +1996,8 @@ def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[s
         return None
 
 
-if __name__ == "__main__":
+def main() -> int:
+    """Point d'entrée CLI pour générer un fichier .dbi et le JSON DuMILi depuis une archive."""
     parser = argparse.ArgumentParser(description="Generate official Inducks .dbi and DuMILi JSON from comic archive.")
     parser.add_argument("archive", help="Path to .cbz, .cbr, or .pdf comic file")
     parser.add_argument("--indexer", default="-", help="Indexer initials (default: -)")
@@ -2029,7 +2030,7 @@ if __name__ == "__main__":
         except Exception:
             # Unidentified issue: Inducks cannot confirm page count.
             print("letters")
-        sys.exit(0)
+        return 0
 
     try:
         generate_issue_dbi(
@@ -2047,4 +2048,9 @@ if __name__ == "__main__":
     except (ValueError, FileNotFoundError) as err:
         # Fichier non identifiable ou illisible : un message, pas une trace Python.
         log_progress(f"\n[!] {err}")
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
