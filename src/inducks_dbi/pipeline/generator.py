@@ -1960,6 +1960,18 @@ def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[s
     """Story code matched by image (inducks-dbi): `kind` 'cover' = reprinted cover, 'page' = story
     from its first page. Returns None if no clear match or if cache lacks entry tables."""
     try:
+        if kind == "cover":
+            from inducks_dbi.vision.vision import find_cover_by_embedding
+            emb_code, _ = find_cover_by_embedding(image)
+            if emb_code:
+                log_progress(f"[*] Couverture reprise (index global) : {emb_code}")
+                return emb_code
+        elif kind == "page":
+            from inducks_dbi.vision.vision import find_story_by_embedding
+            emb_code, _ = find_story_by_embedding(image)
+            if emb_code:
+                return emb_code
+
         from inducks_dbi.vision.covers import find_cover_code, find_story_code
         conn = db.get_official_conn() or db._get_conn()
         query = lambda sql, params=(): conn.execute(sql, params).fetchall()  # noqa: E731
@@ -1981,12 +1993,6 @@ def image_story_code(db: InducksDb, kind: str, image: bytes, story_codes: List[s
             except Exception:
                 fail_count += 1
                 return None
-
-        if kind == "page":
-            from inducks_dbi.vision.vision import find_story_by_embedding
-            emb_code, _ = find_story_by_embedding(image)
-            if emb_code:
-                return emb_code
 
         find = find_cover_code if kind == "cover" else find_story_code
         code = find(query, image, [c for c in story_codes if c and c != "?"], fetch,

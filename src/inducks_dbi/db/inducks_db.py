@@ -76,13 +76,15 @@ class InducksDb:
         cur = self._get_conn().cursor()
         rows = cur.execute(
             """
-            SELECT p.publicationcode, MAX(i.issuedate) AS latest_date
+            SELECT p.publicationcode,
+                   MAX(CASE WHEN i.issuedate GLOB '[0-9]*' AND i.issuedate < '9999' THEN i.issuedate END) AS latest_date,
+                   COUNT(i.issuecode) AS issue_count
             FROM publications p
             LEFT JOIN issues i ON i.publicationcode = p.publicationcode
             WHERE LOWER(p.title) = LOWER(?)
                OR LOWER(p.title) LIKE LOWER(?) || ' (%'
             GROUP BY p.publicationcode
-            ORDER BY latest_date DESC NULLS LAST
+            ORDER BY latest_date DESC NULLS LAST, issue_count DESC
             LIMIT 1
             """,
             (cleaned, cleaned),
@@ -984,11 +986,21 @@ class InducksDb:
         if res:
             return res
 
-        # Suffix match e.g. "TL" -> "it/TL"
-        cur.execute("SELECT publicationcode, countrycode, title FROM publications WHERE publicationcode LIKE ? LIMIT 1", (f"%/{pub_code}",))
+        # Suffix match e.g. "TL" -> "it/TL" (prefer most recently active publication)
+        cur.execute("""
+            SELECT p.publicationcode, p.countrycode, p.title,
+                   MAX(CASE WHEN i.issuedate GLOB '[0-9]*' AND i.issuedate < '9999' THEN i.issuedate END) AS latest_date,
+                   COUNT(i.issuecode) AS issue_count
+            FROM publications p
+            LEFT JOIN issues i ON i.publicationcode = p.publicationcode
+            WHERE p.publicationcode LIKE ?
+            GROUP BY p.publicationcode
+            ORDER BY latest_date DESC NULLS LAST, issue_count DESC
+            LIMIT 1
+        """, (f"%/{pub_code}",))
         res = cur.fetchone()
         if res:
-            return res
+            return (res[0], res[1], res[2])
 
         return None
 
