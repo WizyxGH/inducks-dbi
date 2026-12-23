@@ -190,8 +190,8 @@ def finalize_dbi_outputs(
 
         prefix = "Index officiel certifié" if certified else "Fichier Inducks .dbi"
         json_prefix = "Payload DuMILi certifié" if certified else "Payload DuMILi JSON"
-        log_progress(f"\n[SUCCÈS] {prefix} généré -> {dbi_path}")
-        log_progress(f"[SUCCÈS] {json_prefix} généré -> {json_path}")
+        log_progress(f"\n✓ {prefix} généré -> {dbi_path}")
+        log_progress(f"\n✓ {json_prefix} généré -> {json_path}")
 
         if export_inedits:
             from .story_exporter import export_inedits_for_issue
@@ -204,7 +204,7 @@ def finalize_dbi_outputs(
                 issue_date=issue.issue_date or "",
             )
             for exp_path, target_loc in exported_inedits.items():
-                log_progress(f"[SUCCÈS] Inédits exportés -> {exp_path} (destination Inducks : {target_loc})")
+                log_progress(f"✓ Inédits exportés -> {exp_path} (destination Inducks : {target_loc})")
                 try:
                     with open(exp_path, "r", encoding="utf-8") as ef:
                         content = ef.read()

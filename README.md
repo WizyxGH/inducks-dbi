@@ -47,6 +47,16 @@ pip install "inducks-dbi[covers] @ git+https://github.com/WizyxGH/inducks-dbi@ma
 pip install "inducks-dbi[covers,generator] @ git+https://github.com/WizyxGH/inducks-dbi@main"
 ```
 
+For CUDA GPU acceleration on `[generator]`, install `paddlepaddle-gpu` matching your CUDA driver
+(without keeping CPU `paddlepaddle` installed alongside it); set `DBI_OCR_CPU=1` to force CPU
+or `DBI_OCR_WORKERS` to tune parallel page OCR workers.
+
+## CLI (`[generator]`)
+
+```bash
+python -m inducks_dbi.pipeline.generator <archive_or_dir> --indexer -
+```
+
 ## Tests
 
 ```bash

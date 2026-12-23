@@ -124,7 +124,7 @@ def propose(country: str, issue: str, outdir: Optional[str] = None) -> Path:
     name = f"{country}_{official.code.replace(' ', '_')}.fix.dbi"
     target_file = out / name
     target_file.write_bytes(("\r\n".join(proposed.lines) + "\r\n").encode("utf-8", errors="surrogateescape"))
-    say(f"[SUCCÈS] Index proposé ({len(changes)} correction(s) de règle) -> {target_file}")
+    say(f"✓ Index proposé ({len(changes)} correction(s) de règle) -> {target_file}")
     return target_file
 
 

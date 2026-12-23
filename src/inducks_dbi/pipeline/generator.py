@@ -1023,7 +1023,7 @@ def generate_issue_dbi(
     # or be off by a page, whereas a recognized printed story code reliably marks a story start.
     log_progress("[3/5] Lecture de chaque page...")
     def _ocr_progress(done, total):
-        msg = f"\r  \033[90mLecture : {done}/{total} pages\033[0m   " if color_enabled() else f"\r  • Lecture : {done}/{total} pages   "
+        msg = f"\r  \033[90mLecture : {done}/{total} pages\033[0m   " if color_enabled() else f"\rLecture : {done}/{total} pages   "
         print(msg, end="", flush=True)
 
     page_lines: Dict[int, List[str]] = ocr_pages(
@@ -1036,6 +1036,8 @@ def generate_issue_dbi(
         if sys.stdout.isatty():
             msg = f"\r  \033[90m• Page {p_num}/{total_pages} : {len(coded)} histoire(s) à code imprimé\033[0m   " if color_enabled() else f"\r  • Page {p_num}/{total_pages} : {len(coded)} histoire(s) à code imprimé   "
             print(msg, end="", flush=True)
+        elif p_num == 2 or p_num % 15 == 0 or p_num == total_pages:
+            log_progress(f"  • Analyse codes imprimés : {p_num}/{total_pages} ({len(coded)} détectée(s))")
         p_bytes = archive.get_page_bytes(p_num - 1)
         info = extract_splash_info(p_bytes, p_num, db, lines=page_lines[p_num])
         # Strip or gag on a game page: tiny printed codes can be missed on full-page OCR.
@@ -1045,7 +1047,8 @@ def generate_issue_dbi(
                 w, h = page_img.size
                 for box in ((0, int(h * 0.65), w, h), (0, 0, w, int(h * 0.35))):
                     band = page_img.crop(box)
-                    zoom = run_ocr_on_pil(band.resize((band.width * 2, band.height * 2)), max_dim=band.width * 2)
+                    target = band.resize((band.width * 2, band.height * 2)) if band.width < 1200 else band
+                    zoom = run_ocr_on_pil(target, max_dim=1920)
                     info = extract_splash_info(p_bytes, p_num, db, lines=page_lines[p_num] + zoom)
                     if info.get("story_code"):
                         page_lines[p_num] += zoom
