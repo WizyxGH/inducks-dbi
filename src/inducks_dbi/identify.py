@@ -71,10 +71,13 @@ def _parse_name(raw_name: str) -> Dict[str, Any]:
         mon = _MONTHS.get(m_dmy.group(2).lower())
         if mon:
             parsed_date = f"{int(m_dmy.group(3)):04d}-{mon:02d}-{int(m_dmy.group(1)):02d}"
+        cleaned_raw = _DMY_RE.sub(" ", cleaned_raw)
     elif (m_my := _MY_RE.search(cleaned_raw)):
         mon = _MONTHS.get(m_my.group(1).lower())
         if mon:
             parsed_date = f"{int(m_my.group(2)):04d}-{mon:02d}"
+        cleaned_raw = _MY_RE.sub(" ", cleaned_raw)
+    cleaned_norm = normalize_text(cleaned_raw)
 
     # Hypothèses de découpe <titre> <numéro> [sous-titre], y compris plages (3760-3761 -> 3760-61) et numéro en tête ("02 - Io Paperino")
     hypotheses: List[Dict[str, Any]] = []
@@ -96,7 +99,7 @@ def _parse_name(raw_name: str) -> Dict[str, Any]:
             elif len(tok) == len(nxt) and len(nxt) >= 3:
                 alts.insert(0, f"{tok}-{nxt[-2:]}")
                 alts.insert(1, f"{tok}-{nxt}")
-        hyp_years = [y for y in years if str(y) != tok]
+        hyp_years = [y for y in years if str(y) != tok and not (y == 2000 and "mega 2000" in title_part)]
         hypotheses.append({
             "title": title_part,
             "number": alts[0],
@@ -127,17 +130,37 @@ def _parse_name(raw_name: str) -> Dict[str, Any]:
     }
 
 
+_TITLE_ALIASES: Dict[str, List[str]] = {
+    "jdm": ["fr/JM"],
+    "picmag": ["fr/PM"],
+    "spg": ["fr/SPG"],
+    "mp": ["fr/MP"],
+    "mega": ["it/MG"],
+    "mega 2000": ["it/MG"],
+    "mickey donald et cie": ["fr/MDC"],
+    "i grandi classici disney serie ii": ["it/GCDN"],
+    "i classici disney serie ii": ["it/CD"],
+    "paperino": ["it/PM", "it/PAOL"],
+    "albi di topolino": ["it/AR", "it/ATM"],
+    "ltb sonderband": ["de/LTBSB"],
+}
+_LEADING_ARTICLES = ("le", "la", "les", "l", "the", "il", "lo", "i", "gli", "der", "die", "das")
+
+
 def _candidate_publications(title_norm: str) -> List[str]:
     idx = load_publication_index()
     exact = idx["exact"]
+    if title_norm in _TITLE_ALIASES:
+        return list(_TITLE_ALIASES[title_norm])
     if title_norm in exact:
         return list(dict.fromkeys(exact[title_norm]))
-    # Repli sans articles initiaux, suffixes génériques, ou abréviation LTB -> Lustiges Taschenbuch
+    # Repli sans articles initiaux (ou avec ajout d'article), suffixes génériques, ou abréviation LTB
     expanded = re.sub(r"\bltb\b", "lustiges taschenbuch", title_norm).strip()
     variants = [
         expanded,
         re.sub(r"^(?:le|la|les|l|the|il|lo|i|gli|der|die|das|de|het|een)\s+", "", title_norm).strip(),
         re.sub(r"\s+(?:magazin|magazine|revista)$", "", title_norm).strip(),
+        *(f"{art} {title_norm}" for art in _LEADING_ARTICLES),
     ]
     for v in variants:
         if v and v in exact:
@@ -347,6 +370,13 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
                 },
             )
 
+        pdate = parsed.get("parsed_date")
+        if pdate:
+            matches = _narrow(matches, lambda m: (m["issue"].get("date") or "").startswith(pdate), reasons, f"date {pdate}")
+        if not re.search(r"\b(?:mini|suppl[eé]ment|ristampa|nuova\s+serie|edizione|neuauflage|trade\s+paperback|s[eé]curit[eé]|tour\s+de\s+france)\b", stem, re.I):
+            matches = _narrow(matches, lambda m: "(" not in (publication_title(m["issue"]["publicationCode"]) or ""), reasons, "série principale")
+        if not re.search(r"\b(?:giornale|ristampa|collezione|sfusi)\b", stem, re.I):
+            matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == "it/TL", reasons, "Topolino libretto")
         matches = _narrow(matches, lambda m: len(normalize_text(m["issue"]["title"])) >= 3 and m["hypothesis"]["subtitle"].startswith(normalize_text(m["issue"]["title"])), reasons, "sous-titre = titre Inducks")
         matches = _narrow(matches, lambda m: publisher and any(publisher in p or p in publisher for p in publishers_of(m["issue"]["publicationCode"])), reasons, f"éditeur {publisher}")
         matches = _narrow(matches, lambda m: m["issue"]["issueNumber"].lower() == m["hypothesis"]["number"].lower(), reasons, "numéro exact")
