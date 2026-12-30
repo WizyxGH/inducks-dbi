@@ -134,6 +134,52 @@ def _default_model_paths() -> tuple[Optional[Path], Optional[Path]]:
     )
 
 
+def _build_global_cover_mlp(in_dim: int, num_classes: int, hidden: int = 512):
+    """Build the 2-hidden-layer MLP architecture matching global_cover_classifier.pt."""
+    import torch.nn as nn
+
+    class _GlobalCoverMLP(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(in_dim, hidden),
+                nn.LayerNorm(hidden),
+                nn.GELU(),
+                nn.Dropout(0.25),
+                nn.Linear(hidden, hidden // 2),
+                nn.LayerNorm(hidden // 2),
+                nn.GELU(),
+                nn.Dropout(0.20),
+                nn.Linear(hidden // 2, num_classes),
+            )
+
+        def forward(self, x):
+            return self.net(x)
+
+    return _GlobalCoverMLP()
+
+
+def _build_character_mlp(in_dim: int, num_classes: int, hidden: int = 256):
+    """Build the 1-hidden-layer MLP architecture matching character_classifier.pt."""
+    import torch.nn as nn
+
+    class _CharacterMLP(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(in_dim, hidden),
+                nn.LayerNorm(hidden),
+                nn.GELU(),
+                nn.Dropout(0.25),
+                nn.Linear(hidden, num_classes),
+            )
+
+        def forward(self, x):
+            return self.net(x)
+
+    return _CharacterMLP()
+
+
 class CoverCharacterDetector:
     """Lazy-loaded YOLO + DINOv2 character detector for cover images."""
 
@@ -159,6 +205,38 @@ class CoverCharacterDetector:
                 self.yolo_model = YOLO(str(yolo_model_path))
             except Exception:
                 pass
+
+        self.global_clf = None
+        self.global_classes: list[str] = []
+        self.local_clf = None
+        self.local_classes: list[str] = []
+        self._load_classifiers(index_path.parent)
+
+    def _load_classifiers(self, models_dir: Path) -> None:
+        """Load optional supervised hybrid classifiers located alongside the index."""
+        global_path = models_dir / "global_cover_classifier.pt"
+        if global_path.exists():
+            try:
+                ckpt = self.torch.load(str(global_path), map_location="cpu", weights_only=True)
+                net = _build_global_cover_mlp(ckpt["in_dim"], len(ckpt["classes"]), ckpt["hidden"])
+                net.load_state_dict(ckpt["state_dict"])
+                net.eval()
+                self.global_clf = net
+                self.global_classes = list(ckpt["classes"])
+            except Exception:
+                self.global_clf = None
+
+        local_path = models_dir / "character_classifier.pt"
+        if local_path.exists():
+            try:
+                ckpt = self.torch.load(str(local_path), map_location="cpu", weights_only=True)
+                net = _build_character_mlp(ckpt["in_dim"], len(ckpt["classes"]), ckpt["hidden"])
+                net.load_state_dict(ckpt["state_dict"])
+                net.eval()
+                self.local_clf = net
+                self.local_classes = list(ckpt["classes"])
+            except Exception:
+                self.local_clf = None
 
     def _match_crop(self, crop_img, min_score: float = 0.70) -> Optional[tuple[str, float]]:
         tensor = self.transform(crop_img).unsqueeze(0).to(self.device)
@@ -194,19 +272,9 @@ class CoverCharacterDetector:
         best_code = max(filtered, key=filtered.get)
         return best_code, filtered[best_code]
 
-    def detect(self, image: Union[bytes, str, Path], min_score: float = 0.70) -> list[str]:
-        from PIL import Image
-
-        if isinstance(image, (bytes, bytearray)):
-            im = Image.open(io.BytesIO(image)).convert("RGB")
-        else:
-            im = Image.open(image).convert("RGB")
-
-        pw, ph = im.size
-        # Focus below the top magazine masthead band (y >= 15%)
-        work_im = im.crop((0, int(ph * 0.15), pw, ph))
+    def _extract_crops(self, work_im, use_fine_grid: bool = False) -> list:
+        """Extract YOLO living-entity crops, falling back to a sliding grid when sparse."""
         ww, wh = work_im.size
-
         crops = []
         if self.yolo_model:
             try:
@@ -228,14 +296,79 @@ class CoverCharacterDetector:
                 pass
 
         if len(crops) < 4 and ww >= 200 and wh >= 200:
-            for wf, hf in ((0.35, 0.35), (0.45, 0.45)):
-                cw, ch = int(ww * wf), int(wh * hf)
-                sx, sy = max(1, cw // 2), max(1, ch // 2)
-                for y in range(0, max(1, wh - ch + 1), sy):
-                    for x in range(0, max(1, ww - cw + 1), sx):
-                        crops.append(work_im.crop((x, y, x + cw, y + ch)))
+            if use_fine_grid:
+                for frac in (0.45, 0.30):
+                    step = frac * 0.65
+                    cw, ch = int(ww * frac), int(wh * frac)
+                    if cw < 60 or ch < 60:
+                        continue
+                    y_cur = 0.0
+                    while y_cur + frac <= 1.05:
+                        y0 = min(int(y_cur * wh), wh - ch)
+                        x_cur = 0.0
+                        while x_cur + frac <= 1.05:
+                            x0 = min(int(x_cur * ww), ww - cw)
+                            crops.append(work_im.crop((x0, y0, x0 + cw, y0 + ch)))
+                            x_cur += step
+                        y_cur += step
+            else:
+                for wf, hf in ((0.35, 0.35), (0.45, 0.45)):
+                    cw, ch = int(ww * wf), int(wh * hf)
+                    sx, sy = max(1, cw // 2), max(1, ch // 2)
+                    for y in range(0, max(1, wh - ch + 1), sy):
+                        for x in range(0, max(1, ww - cw + 1), sx):
+                            crops.append(work_im.crop((x, y, x + cw, y + ch)))
+        return crops
 
-        found: dict[str, float] = {}
+    def detect(
+        self,
+        image: Union[bytes, str, Path],
+        min_score: float = 0.70,
+        global_thresh: float = 0.65,
+        local_thresh: float = 0.50,
+    ) -> list[str]:
+        from PIL import Image
+        import torch.nn.functional as F
+
+        if isinstance(image, (bytes, bytearray)):
+            im = Image.open(io.BytesIO(image)).convert("RGB")
+        else:
+            im = Image.open(image).convert("RGB")
+
+        pw, ph = im.size
+        # Focus below the top magazine masthead band (y >= 15%)
+        work_im = im.crop((0, int(ph * 0.15), pw, ph))
+
+        if self.global_clf is not None or self.local_clf is not None:
+            found: dict[str, float] = {}
+            if self.global_clf is not None:
+                g_tensor = self.transform(im).unsqueeze(0).to(self.device)
+                with self.torch.no_grad():
+                    g_emb = self.model(g_tensor)
+                    g_emb = g_emb / g_emb.norm(dim=1, keepdim=True).clamp(min=1e-8)
+                    g_probs = self.torch.sigmoid(self.global_clf(g_emb.cpu()))[0]
+                for code, prob in zip(self.global_classes, g_probs.tolist()):
+                    if prob >= global_thresh:
+                        found[code] = max(found.get(code, 0.0), float(prob))
+
+            if self.local_clf is not None:
+                crops = self._extract_crops(work_im, use_fine_grid=True)
+                if crops:
+                    batch = self.torch.stack([self.transform(c) for c in crops]).to(self.device)
+                    with self.torch.no_grad():
+                        embs = self.model(batch)
+                        embs = embs / embs.norm(dim=1, keepdim=True).clamp(min=1e-8)
+                        probs = F.softmax(self.local_clf(embs.cpu()), dim=1)
+                        max_p, max_i = probs.max(dim=1)
+                    for prob, idx in zip(max_p.tolist(), max_i.tolist()):
+                        code = self.local_classes[idx]
+                        if code != "__BG__" and prob >= local_thresh:
+                            found[code] = max(found.get(code, 0.0), float(prob))
+
+            return sorted(found.keys(), key=lambda c: found[c], reverse=True)
+
+        crops = self._extract_crops(work_im, use_fine_grid=False)
+        found = {}
         for crop in crops:
             res = self._match_crop(crop, min_score=min_score)
             if res:
