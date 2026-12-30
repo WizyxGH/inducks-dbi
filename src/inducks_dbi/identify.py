@@ -132,8 +132,10 @@ def _candidate_publications(title_norm: str) -> List[str]:
     exact = idx["exact"]
     if title_norm in exact:
         return list(dict.fromkeys(exact[title_norm]))
-    # Repli sans articles initiaux ou suffixes génériques (magazin, magazine, revista)
+    # Repli sans articles initiaux, suffixes génériques, ou abréviation LTB -> Lustiges Taschenbuch
+    expanded = re.sub(r"\bltb\b", "lustiges taschenbuch", title_norm).strip()
     variants = [
+        expanded,
         re.sub(r"^(?:le|la|les|l|the|il|lo|i|gli|der|die|das|de|het|een)\s+", "", title_norm).strip(),
         re.sub(r"\s+(?:magazin|magazine|revista)$", "", title_norm).strip(),
     ]

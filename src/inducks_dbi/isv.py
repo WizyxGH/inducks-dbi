@@ -202,6 +202,9 @@ def load_publication_index() -> Dict[str, Any]:
                         no_paren = normalize_text(re.sub(r"\s*\([^)]*\)", "", title))
                         if no_paren and no_paren != norm:
                             exact.setdefault(no_paren, []).append(code)
+                        no_disney = re.sub(r"^(?:walt\s+disneys?|disneys?)\s+", "", no_paren or norm).strip()
+                        if no_disney and no_disney not in (norm, no_paren):
+                            exact.setdefault(no_disney, []).append(code)
             except StopIteration:
                 pass
         _PUB_INDEX = {"by_code": by_code, "exact": exact}
