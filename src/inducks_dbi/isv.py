@@ -164,6 +164,9 @@ def load_country_names() -> Dict[str, str]:
                             names[c] = n
             except StopIteration:
                 pass
+        # Inducks nomme "uk" -> "UK" dans inducks_country.isv, mais l'arborescence TelDrive/disque utilise "United Kingdom".
+        if names.get("uk", "").upper() == "UK":
+            names["uk"] = "United Kingdom"
         _COUNTRY_NAMES = names
         return _COUNTRY_NAMES
 
@@ -325,6 +328,8 @@ def load_issue_index() -> Optional[Dict[str, Any]]:
                     continue
                 title = fields[i_title].strip() if (i_title is not None and i_title < len(fields)) else ""
                 date = fields[i_date].strip() if (i_date is not None and i_date < len(fields)) else ""
+                if date.startswith("9999"):
+                    date = ""
                 pages_raw = fields[i_pages].strip() if (i_pages is not None and i_pages < len(fields)) else ""
                 try:
                     page_count = int(pages_raw) if pages_raw.isdigit() else 0

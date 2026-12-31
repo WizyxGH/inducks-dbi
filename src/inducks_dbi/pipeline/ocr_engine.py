@@ -328,6 +328,18 @@ def _page_worker(args):
         archive.close()
 
 
+def _wait_if_paused(on_pause=None) -> None:
+    """Pause coopérative via ARCHIVING_PAUSE_FILE (bouton Pause de l'UI Electron)."""
+    import time
+    flag = os.environ.get("ARCHIVING_PAUSE_FILE")
+    if not flag or not os.path.exists(flag):
+        return
+    if on_pause:
+        on_pause()
+    while os.path.exists(flag):
+        time.sleep(0.5)
+
+
 def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[str] = None) -> dict:
     """OCR all pages in parallel using worker processes.
     `on_page(done, total)` tracks progress; supports incremental cache saves and sequential fallback."""
@@ -379,6 +391,7 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
                     _save_cache()
                     if on_page:
                         on_page(done, len(pages))
+                    _wait_if_paused()
         except (BrokenProcessPool, MemoryError, OSError) as err:
             print(f"\n  [!] Worker OCR interrompu ({type(err).__name__}), reprise séquentielle sécurisée...", file=sys.stderr, flush=True)
 
@@ -390,6 +403,7 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
         archive = LazyArchive(archive_path)
         try:
             for idx, p in enumerate(remaining, 1):
+                _wait_if_paused(_save_cache)
                 try:
                     cached[p] = _ocr_page_from_archive(archive, p, lang)
                 except Exception as err:
@@ -398,7 +412,7 @@ def ocr_pages(archive_path: str, pages: List[int], on_page=None, lang: Optional[
                 if idx % 20 == 0:
                     gc.collect()
                 done = sum(1 for pg in pages if pg in cached)
-                if idx % 16 == 0 or p == remaining[-1]:
+                if idx % 4 == 0 or p == remaining[-1]:
                     _save_cache()
                 if on_page:
                     on_page(done, len(pages))
