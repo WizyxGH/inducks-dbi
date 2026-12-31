@@ -375,6 +375,8 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
             matches = _narrow(matches, lambda m: (m["issue"].get("date") or "").startswith(pdate), reasons, f"date {pdate}")
         if not re.search(r"\b(?:mini|suppl[eé]ment|ristampa|nuova\s+serie|edizione|neuauflage|trade\s+paperback|s[eé]curit[eé]|tour\s+de\s+france)\b", stem, re.I):
             matches = _narrow(matches, lambda m: "(" not in (publication_title(m["issue"]["publicationCode"]) or ""), reasons, "série principale")
+        if not re.search(r"\b(?:2nd|3rd|4th|second|third|series|s[eé]rie\s*(?:2|ii))\b", stem, re.I):
+            matches = _narrow(matches, lambda m: not re.search(r"\s-\s*(?:2nd|3rd|4th|\d+(?:st|nd|rd|th)|new|second|third)\s+series\b", publication_title(m["issue"]["publicationCode"]) or "", re.I), reasons, "1ère série")
         if not re.search(r"\b(?:giornale|ristampa|collezione|sfusi)\b", stem, re.I):
             matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == "it/TL", reasons, "Topolino libretto")
         matches = _narrow(matches, lambda m: len(normalize_text(m["issue"]["title"])) >= 3 and m["hypothesis"]["subtitle"].startswith(normalize_text(m["issue"]["title"])), reasons, "sous-titre = titre Inducks")
