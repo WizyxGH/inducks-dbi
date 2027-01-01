@@ -303,7 +303,7 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
             return None
         indexed = indexed_pages_of(issue["issueCode"])
         base = f"pages : archive {ic} images, Inducks {pc} pages ({issue['issueCode']})"
-        if indexed and indexed >= pc * 0.5 and abs(ic - indexed) <= _page_tolerance(indexed):
+        if indexed and indexed >= pc * 0.35 and indexed <= ic <= pc:
             return {"partial": {"images": ic, "issuePages": pc, "indexedPages": indexed}}
         return {"reason": f"{base}, contenu indexé {indexed} pages" if indexed else base}
 
