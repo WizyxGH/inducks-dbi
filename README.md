@@ -29,9 +29,10 @@ index files (`.dbi`) and story databases (`.fsb`, `.dbs`):
   identifies Inducks character codes (`xapp`) on unpublished covers using YOLOv8 + DINOv2
   embeddings (`character_embeddings.npz`, located via `DISNEY_VISION_MODELS_DIR` or sibling
   `vision/pipeline/models/`), with sliding-grid fallback. `CoverEmbeddingIndex`,
-  `find_cover_by_embedding`, and `find_story_by_embedding` perform global DINOv2 similarity
-  matching over cover scans (`cover_embeddings.npz`) and story first pages (`story_embeddings.npz`),
-  built via `build_cover_index` / `build_story_index`. All heavy ML dependencies (`torch`,
+  `find_cover_by_embedding`, `find_story_by_embedding`, and `align_issue_stories` perform global
+  DINOv2 similarity matching over cover scans (`cover_embeddings.npz`) and story first pages
+  (`story_embeddings.npz`), built via `build_cover_index` / `build_story_index` (or the unified
+  `inducks-dbi-vision-build` CLI). All heavy ML dependencies (`torch`,
   `torchvision`, `ultralytics`, `numpy`) are imported lazily so environments without `[vision]`
   return `[]` gracefully.
 - **`inducks_dbi.generator` & analysis pipeline** (`[generator]` extra): full archive/OCR index
@@ -55,6 +56,13 @@ or `DBI_OCR_WORKERS` to tune parallel page OCR workers.
 
 ```bash
 python -m inducks_dbi.pipeline.generator <archive_or_dir> --indexer -
+```
+
+## Vision Embedding CLI (`[vision]`)
+
+```bash
+inducks-dbi-vision-build --kind cover
+inducks-dbi-vision-build --kind story
 ```
 
 ## Tests
