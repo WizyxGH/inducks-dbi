@@ -27,8 +27,8 @@ index files (`.dbi`) and story databases (`.fsb`, `.dbs`):
   Pillow (`[covers]` extra).
 - **`inducks_dbi.vision`**: `detect_cover_characters(image, ...)` (`CoverCharacterDetector`)
   identifies Inducks character codes (`xapp`) on unpublished covers using YOLOv8 + DINOv2
-  embeddings (`character_embeddings.npz`, located via `DISNEY_VISION_MODELS_DIR` or sibling
-  `vision/pipeline/models/`), with sliding-grid fallback. `CoverEmbeddingIndex`,
+  embeddings (`character_embeddings.npz`, located via `DISNEY_VISION_MODELS_DIR` or
+  `~/.cache/inducks-dbi/models/`), with sliding-grid fallback. `CoverEmbeddingIndex`,
   `find_cover_by_embedding`, `find_story_by_embedding`, and `align_issue_stories` perform global
   DINOv2 similarity matching over cover scans (`cover_embeddings.npz`) and story first pages
   (`story_embeddings.npz`), built via `build_cover_index` / `build_story_index` (or the unified

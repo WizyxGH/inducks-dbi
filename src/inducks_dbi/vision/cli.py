@@ -32,14 +32,9 @@ def find_default_db() -> Optional[Path]:
 
 
 def default_models_dir() -> Path:
-    here = Path(__file__).resolve()
-    for base in (Path.cwd(), *here.parents):
-        cand = base / "apps" / "vision" / "pipeline" / "models"
-        if cand.exists():
-            return cand
-        cand2 = base / "pipeline" / "models"
-        if cand2.exists():
-            return cand2
+    env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
+    if env_dir:
+        return Path(env_dir)
     return Path.home() / ".cache" / "inducks-dbi" / "models"
 
 
