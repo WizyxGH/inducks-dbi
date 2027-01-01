@@ -22,6 +22,7 @@ _COUNTRY_NAMES: Optional[Dict[str, str]] = None
 _PUBLISHERS_BY_PUB: Optional[Dict[str, Set[str]]] = None
 _ENTRIES_CACHE: Dict[str, List[Dict[str, Any]]] = {}
 _STORY_PAGES_CACHE: Dict[str, int] = {}
+_INDEXED_PAGES_CACHE: Dict[str, Optional[int]] = {}
 
 _DEFAULT_COUNTRY_NAMES = {
     "ar": "Argentina", "at": "Austria", "au": "Australia", "be": "Belgium",
@@ -124,6 +125,7 @@ def _reset_caches_if_dir_changed(data_dir: Optional[Path]) -> None:
         _PUBLISHERS_BY_PUB = None
         _ENTRIES_CACHE.clear()
         _STORY_PAGES_CACHE.clear()
+        _INDEXED_PAGES_CACHE.clear()
 
 
 def _iter_isv_rows(file_path: Path):
@@ -497,3 +499,65 @@ def story_pages_for_codes(story_codes: Iterable[str]) -> Dict[str, int]:
             except StopIteration:
                 pass
     return {c: _STORY_PAGES_CACHE.get(c, 0) for c in targets}
+
+
+def indexed_pages_of(issue_code: str) -> Optional[int]:
+    """Somme des pages entières des entrées de premier niveau d'un numéro (null si inconnue)."""
+    issue_code = str(issue_code or "").strip()
+    if not issue_code:
+        return None
+    if issue_code in _INDEXED_PAGES_CACHE:
+        return _INDEXED_PAGES_CACHE[issue_code]
+
+    entry_file = _isv_path("inducks_entry.isv")
+    version_file = _isv_path("inducks_storyversion.isv")
+    total: Optional[int] = None
+    if entry_file and version_file:
+        versions: Dict[str, int] = {}
+        it = _iter_isv_rows(entry_file)
+        try:
+            cols, _ = next(it)
+            i_ic = cols.get("issuecode")
+            i_inc = cols.get("includedinentrycode")
+            i_sv = cols.get("storyversioncode")
+            if i_ic is not None and i_sv is not None:
+                for _, fields in it:
+                    ic = fields[i_ic].strip() if i_ic < len(fields) else ""
+                    if ic != issue_code:
+                        continue
+                    inc = fields[i_inc].strip() if (i_inc is not None and i_inc < len(fields)) else ""
+                    if inc:
+                        continue
+                    sv = fields[i_sv].strip() if i_sv < len(fields) else ""
+                    versions[sv] = versions.get(sv, 0) + 1
+        except StopIteration:
+            pass
+
+        if versions:
+            sum_pages = 0
+            unknown = False
+            seen: Set[str] = set()
+            it_v = _iter_isv_rows(version_file)
+            try:
+                cols, _ = next(it_v)
+                i_sv = cols.get("storyversioncode")
+                i_pg = cols.get("entirepages")
+                if i_sv is not None and i_pg is not None:
+                    for _, fields in it_v:
+                        sv = fields[i_sv].strip() if i_sv < len(fields) else ""
+                        if sv not in versions:
+                            continue
+                        seen.add(sv)
+                        pg_raw = fields[i_pg].strip() if i_pg < len(fields) else ""
+                        m = re.match(r"^\s*(-?\d+)", pg_raw)
+                        pages = int(m.group(1)) if m else -1
+                        if pages < 0:
+                            unknown = True
+                        else:
+                            sum_pages += pages * versions[sv]
+            except StopIteration:
+                pass
+            total = None if (unknown or len(seen) != len(versions)) else sum_pages
+
+    _INDEXED_PAGES_CACHE[issue_code] = total
+    return total

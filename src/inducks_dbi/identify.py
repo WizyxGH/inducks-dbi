@@ -8,6 +8,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from .isv import (
     canonical_stem_for_issue,
     entries_for_issues,
+    indexed_pages_of,
     issues_by_title,
     issues_for,
     issues_on_date,
@@ -288,6 +289,23 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
     pref_raw = options.get("preferred_country") or options.get("preferredCountry")
     preferred_country = str(pref_raw).lower() if pref_raw else None
     publisher = normalize_text(options.get("publisher") or "")
+    image_count = options.get("image_count") if options.get("image_count") is not None else options.get("imageCount")
+
+    def _page_tolerance(pages: int) -> int:
+        return max(8, round(pages * 0.15))
+
+    def _check_pages(issue: Dict[str, Any], count: Any) -> Optional[Dict[str, Any]]:
+        if not count or not issue.get("pageCount"):
+            return None
+        pc = int(issue["pageCount"])
+        ic = int(count)
+        if abs(ic - pc) <= _page_tolerance(pc):
+            return None
+        indexed = indexed_pages_of(issue["issueCode"])
+        base = f"pages : archive {ic} images, Inducks {pc} pages ({issue['issueCode']})"
+        if indexed and indexed >= pc * 0.5 and abs(ic - indexed) <= _page_tolerance(indexed):
+            return {"partial": {"images": ic, "issuePages": pc, "indexedPages": indexed}}
+        return {"reason": f"{base}, contenu indexé {indexed} pages" if indexed else base}
 
     def finish(issue: Dict[str, Any], confidence: str) -> Dict[str, Any]:
         if expected and issue["publicationCode"] not in expected:
@@ -296,7 +314,19 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
                 reasons + [f"publication hors des publications attendues : {issue['publicationCode']}"],
                 {"candidates": [issue["issueCode"]], "hint": {"publicationCode": issue["publicationCode"], "title": publication_title(issue["publicationCode"])}},
             )
-        return _certified_result(stem, issue, confidence, reasons)
+        pages = _check_pages(issue, image_count)
+        if pages and "reason" in pages:
+            return _uncertified_result(stem, reasons + [pages["reason"]], {"candidates": [issue["issueCode"]]})
+        res_reasons = list(reasons)
+        partial = pages.get("partial") if pages else None
+        if partial:
+            res_reasons.append(
+                f"contenu partiel : {partial['images']} images pour {partial['issuePages']} pages, "
+                f"contenu indexé {partial['indexedPages']} pages (publicité / rédactionnel absents)"
+            )
+        res = _certified_result(stem, issue, confidence, res_reasons)
+        res["partialContent"] = partial
+        return res
 
     # 1. Nom de scan exact (fr_JM_3560, fr_PMHS_S5...)
     if not options.get("custom_tome_num") and not options.get("customTomeNum"):
@@ -373,14 +403,31 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
             matches = _narrow(matches, lambda m: (m["issue"].get("date") or "").startswith(pdate), reasons, f"date {pdate}")
         if re.search(r"\bbis\b", stem, re.I):
             matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == "fr/SPGP", reasons, "ancienne série (bis)")
-        if not re.search(r"\b(?:mini|suppl[eé]ment|ristampa|nuova\s+serie|edizione|neuauflage|trade\s+paperback|s[eé]curit[eé]|tour\s+de\s+france)\b", stem, re.I):
+        if is_supplement:
+            matches = _narrow(matches, lambda m: "suppl" in (publication_title(m["issue"]["publicationCode"]) or "").lower(), reasons, "supplément")
+        elif not re.search(r"\b(?:mini|ristampa|nuova\s+serie|edizione|neuauflage|trade\s+paperback|s[eé]curit[eé]|tour\s+de\s+france)\b", stem, re.I):
             matches = _narrow(matches, lambda m: "(" not in (publication_title(m["issue"]["publicationCode"]) or ""), reasons, "série principale")
         if not re.search(r"\b(?:2nd|3rd|4th|second|third|series|s[eé]rie\s*(?:2|ii))\b", stem, re.I):
             matches = _narrow(matches, lambda m: not re.search(r"\s-\s*(?:2nd|3rd|4th|\d+(?:st|nd|rd|th)|new|second|third)\s+series\b", publication_title(m["issue"]["publicationCode"]) or "", re.I), reasons, "1ère série")
-        if not re.search(r"\b(?:giornale|ristampa|collezione|sfusi)\b", stem, re.I):
-            matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == "it/TL", reasons, "Topolino libretto")
         matches = _narrow(matches, lambda m: len(normalize_text(m["issue"]["title"])) >= 3 and m["hypothesis"]["subtitle"].startswith(normalize_text(m["issue"]["title"])), reasons, "sous-titre = titre Inducks")
         matches = _narrow(matches, lambda m: publisher and any(publisher in p or p in publisher for p in publishers_of(m["issue"]["publicationCode"])), reasons, f"éditeur {publisher}")
+        if len(matches) > 1 and not is_supplement:
+            matches = _narrow(matches, lambda m: "suppl" not in (publication_title(m["issue"]["publicationCode"]) or "").lower(), reasons, "hors supplément")
+        if image_count:
+            matches = _narrow(
+                matches,
+                lambda m: m["issue"].get("pageCount") and "reason" not in (_check_pages(m["issue"], image_count) or {}),
+                reasons,
+                f"pages ({image_count} images)",
+            )
+        if not re.search(r"\b(?:giornale|ristampa|collezione|sfusi)\b", stem, re.I):
+            matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == "it/TL", reasons, "Topolino libretto")
+        if len(matches) > 1 and len({m["issue"]["publicationCode"].split("/")[0] for m in matches}) == 1:
+            by_pub = load_issue_index().get("byPublication", {})
+            ranked = sorted(((pub, len(by_pub.get(pub, {}))) for pub in {m["issue"]["publicationCode"] for m in matches}), key=lambda x: -x[1])
+            if len(ranked) >= 2 and ranked[0][1] >= 500 and ranked[0][1] >= ranked[1][1] * 4:
+                flagship = ranked[0][0]
+                matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == flagship, reasons, "publication de référence")
         matches = _narrow(matches, lambda m: m["issue"]["issueNumber"].lower() == m["hypothesis"]["number"].lower(), reasons, "numéro exact")
 
         if len(matches) == 1:
