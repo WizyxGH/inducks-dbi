@@ -618,20 +618,27 @@ class CoverEmbeddingIndex:
         return results
 
 
+def _get_embedding_index(idx: Optional[Path]) -> Optional[CoverEmbeddingIndex]:
+    if not idx or not idx.exists():
+        return None
+    key = str(idx)
+    index = _COVER_INDEX_CACHE.get(key)
+    if index is None:
+        index = CoverEmbeddingIndex(idx)
+        _COVER_INDEX_CACHE[key] = index
+    return index  # type: ignore[return-value]
+
+
 def _find_by_embedding(
     image: Union[bytes, str, Path],
     idx: Optional[Path],
     min_score: float,
     min_margin: float,
 ) -> tuple[Optional[str], list[tuple[float, str]]]:
-    if not idx or not idx.exists():
-        return None, []
     try:
-        key = str(idx)
-        index = _COVER_INDEX_CACHE.get(key)
+        index = _get_embedding_index(idx)
         if index is None:
-            index = CoverEmbeddingIndex(idx)
-            _COVER_INDEX_CACHE[key] = index
+            return None, []
         return index.search(image, min_score=min_score, min_margin=min_margin)
     except Exception:
         return None, []
@@ -667,14 +674,10 @@ def align_issue_stories(
 ) -> list[dict]:
     """Aligns expected issue storycodes against archive pages using story_embeddings.npz."""
     idx = Path(index_path) if index_path else _default_story_index_path()
-    if not idx or not idx.exists():
-        return []
     try:
-        key = str(idx)
-        index = _COVER_INDEX_CACHE.get(key)
+        index = _get_embedding_index(idx)
         if index is None:
-            index = CoverEmbeddingIndex(idx)
-            _COVER_INDEX_CACHE[key] = index
+            return []
         return index.match_expected_stories(pages, expected_entries, min_score=min_score)
     except Exception:
         return []
@@ -724,8 +727,12 @@ def _build_embedding_index(
                     codes.extend(prev_codes)
                     seen_counts = Counter(prev_codes)
                     log(f"[{label}] Reprise depuis {src_ckpt.name} : {len(codes)} entrées déjà indexées")
-            except Exception:
-                pass
+            except Exception as err:
+                log(f"[{label}] WARN: impossible de relire {src_ckpt.name} ({type(err).__name__}: {err})")
+                try:
+                    src_ckpt.rename(src_ckpt.with_suffix(".bad.npz"))
+                except OSError:
+                    pass
 
     pending: list[tuple[str, str]] = []
     for sc, url_path in rows:
@@ -835,7 +842,9 @@ def _build_embedding_index(
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 merged = np.vstack(embs)
                 embs = [merged]
-                np.savez(str(ckpt_path), embeddings=merged, storycodes=np.array(codes))
+                ckpt_tmp = ckpt_path.with_name(ckpt_path.stem + ".tmp.npz")
+                np.savez(str(ckpt_tmp), embeddings=merged, storycodes=np.array(codes))
+                os.replace(str(ckpt_tmp), str(ckpt_path))
                 del merged
                 new_since_ckpt = 0
                 gc.collect()

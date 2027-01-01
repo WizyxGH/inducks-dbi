@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .isv import (
     canonical_stem_for_issue,
     entries_for_issues,
-    issue_by_code,
     issues_by_title,
     issues_for,
     issues_on_date,

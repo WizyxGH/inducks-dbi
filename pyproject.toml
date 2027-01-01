@@ -37,6 +37,7 @@ inducks-dbi-fix = "inducks_dbi.tools.dbi_fix:main"
 inducks-dbi-check = "inducks_dbi.tools.dizni_check:main"
 inducks-dbi-consolidate = "inducks_dbi.tools.consolidate_dbi:main"
 inducks-dbi-reindex = "inducks_dbi.tools.reindex_pages:main"
+inducks-dbi-vision-build = "inducks_dbi.vision.cli:main"
 
 [tool.ruff]
 line-length = 120
