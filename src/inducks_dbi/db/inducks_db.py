@@ -400,6 +400,36 @@ class InducksDb:
                 return cand
         return cur_t
 
+    def _pick_story_candidate(
+        self,
+        rows: List[Tuple[str, str]],
+        heroes: Optional[set],
+        target_pages: int,
+        *,
+        check_single_pages: bool = False,
+        fallback_first: bool = True,
+    ) -> Optional[Tuple[str, str]]:
+        if not rows:
+            return None
+        if len(rows) == 1:
+            if check_single_pages and target_pages > 2:
+                det = self.get_story_details(rows[0][0], target_pages=target_pages)
+                p_det = det.get("pages", 0)
+                if p_det and abs(p_det - target_pages) > max(3, int(target_pages * 0.35)):
+                    return None
+            return rows[0]
+        if target_pages > 0:
+            for sc, canon_t in rows:
+                det = self.get_story_details(sc, target_pages=target_pages)
+                if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
+                    return sc, canon_t
+        if heroes:
+            for sc, canon_t in rows:
+                det = self.get_story_details(sc)
+                if det.get("hero") in heroes:
+                    return sc, canon_t
+        return rows[0] if fallback_first else None
+
     def find_story_by_title(self, title: str, heroes: Optional[set] = None, target_pages: int = 0, pub_code: str = "") -> Optional[Tuple[str, str]]:
         """
         Look up a story from an OCR-extracted title (exact, fuzzy, or prefix match).
@@ -423,29 +453,9 @@ class InducksDb:
             """, (t,)).fetchall()
             if not rows and target_pages <= 1:
                 rows = cur.execute("SELECT storycode, title FROM entry_titles WHERE LOWER(title) = LOWER(?) LIMIT 5", (t,)).fetchall()
-            if len(rows) == 1:
-                if target_pages > 2:
-                    det = self.get_story_details(rows[0][0], target_pages=target_pages)
-                    p_det = det.get("pages", 0)
-                    if p_det and abs(p_det - target_pages) > max(3, int(target_pages * 0.35)):
-                        pass
-                    else:
-                        return rows[0]
-                else:
-                    return rows[0]
-            if len(rows) > 1 and target_pages > 0:
-                for sc, canon_t in rows:
-                    det = self.get_story_details(sc, target_pages=target_pages)
-                    if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
-                        return sc, canon_t
-            if len(rows) > 1 and heroes:
-                for sc, canon_t in rows:
-                    det = self.get_story_details(sc)
-                    if det.get("hero") in heroes:
-                        return sc, canon_t
-                return rows[0]
-            elif len(rows) > 1:
-                return rows[0]
+            picked = self._pick_story_candidate(rows, heroes, target_pages, check_single_pages=True, fallback_first=True)
+            if picked:
+                return picked
         except sqlite3.OperationalError:
             pass
 
@@ -457,49 +467,23 @@ class InducksDb:
         """, (t,)).fetchall()
         if not rows and target_pages <= 1:
             rows = cur.execute("SELECT storycode, title FROM stories WHERE LOWER(title) = LOWER(?) LIMIT 5", (t,)).fetchall()
-        if len(rows) == 1:
-            if target_pages > 2:
-                det = self.get_story_details(rows[0][0], target_pages=target_pages)
-                p_det = det.get("pages", 0)
-                if p_det and abs(p_det - target_pages) > max(3, int(target_pages * 0.35)):
-                    pass
-                else:
-                    return rows[0]
-            else:
-                return rows[0]
-        if len(rows) > 1 and target_pages > 0:
-            for sc, canon_t in rows:
-                det = self.get_story_details(sc, target_pages=target_pages)
-                if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
-                    return sc, canon_t
+        picked = self._pick_story_candidate(rows, heroes, target_pages, check_single_pages=True, fallback_first=False)
+        if picked:
+            return picked
 
         # 3. Prefix / 1-letter OCR typo (e.g. 'Sinar Pengeci' for 'Sinar Pengecil')
         if len(t) >= 5:
             try:
                 p_rows = cur.execute(f"SELECT storycode, title FROM entry_titles WHERE title LIKE ? AND ({non_story_excl}) LIMIT 10", (f"{t}%",)).fetchall()
-                if len(p_rows) == 1:
-                    return p_rows[0]
-                if len(p_rows) > 1 and target_pages > 0:
-                    for sc, canon_t in p_rows:
-                        det = self.get_story_details(sc, target_pages=target_pages)
-                        if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
-                            return sc, canon_t
-                if len(p_rows) > 1 and heroes:
-                    for sc, canon_t in p_rows:
-                        det = self.get_story_details(sc)
-                        if det.get("hero") in heroes:
-                            return sc, canon_t
-                    return p_rows[0]
+                picked = self._pick_story_candidate(p_rows, heroes, target_pages, fallback_first=bool(heroes))
+                if picked:
+                    return picked
 
                 # Prefix truncated by 1 letter in case the trailing character was misread/missing
                 p_rows2 = cur.execute(f"SELECT storycode, title FROM entry_titles WHERE title LIKE ? AND ({non_story_excl}) LIMIT 10", (f"{t[:-1]}%",)).fetchall()
-                if len(p_rows2) == 1:
-                    return p_rows2[0]
-                if len(p_rows2) > 1 and target_pages > 0:
-                    for sc, canon_t in p_rows2:
-                        det = self.get_story_details(sc, target_pages=target_pages)
-                        if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
-                            return sc, canon_t
+                picked = self._pick_story_candidate(p_rows2, heroes, target_pages, fallback_first=False)
+                if picked:
+                    return picked
             except sqlite3.OperationalError:
                 pass
 
@@ -512,18 +496,9 @@ class InducksDb:
                 matches = difflib.get_close_matches(plain(t), pub_titles, n=3, cutoff=0.6)
                 for m in matches:
                     m_rows = cur.execute("SELECT storycode, title FROM entry_titles WHERE LOWER(title) = LOWER(?) LIMIT 5", (m,)).fetchall()
-                    if m_rows:
-                        if target_pages > 0:
-                            for sc, canon_t in m_rows:
-                                det = self.get_story_details(sc, target_pages=target_pages)
-                                if det.get("pages") == target_pages and (not heroes or det.get("hero") in heroes or not det.get("hero")):
-                                    return sc, canon_t
-                        if heroes:
-                            for sc, canon_t in m_rows:
-                                det = self.get_story_details(sc)
-                                if det.get("hero") in heroes:
-                                    return sc, canon_t
-                        return m_rows[0]
+                    picked = self._pick_story_candidate(m_rows, heroes, target_pages, fallback_first=True)
+                    if picked:
+                        return picked
 
         return None
 

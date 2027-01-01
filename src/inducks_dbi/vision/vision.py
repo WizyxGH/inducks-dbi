@@ -53,34 +53,38 @@ def _cache_models_dir() -> Path:
     return Path.home() / ".cache" / "inducks-dbi" / "models"
 
 
+_MODELS_DIR_CACHE: Optional[Path] = None
+
+
 def _default_models_dir() -> Path:
+    global _MODELS_DIR_CACHE
     env_dir = os.environ.get("DISNEY_VISION_MODELS_DIR")
     if env_dir:
         return Path(env_dir)
+    if _MODELS_DIR_CACHE is not None:
+        return _MODELS_DIR_CACHE
 
-    candidates: list[Path] = []
+    cache_dir = _cache_models_dir()
+    if cache_dir.exists() and (cache_dir / "character_embeddings.npz").exists():
+        _MODELS_DIR_CACHE = cache_dir
+        return cache_dir
+
+    candidates: list[Path] = [cache_dir]
     here = Path(__file__).resolve()
     for anc in list(here.parents) + [Path.cwd()] + list(Path.cwd().parents):
-        candidates.append(anc / "vision" / "pipeline" / "models")
-        candidates.append(anc / "DisneyComicsHub" / "apps" / "vision" / "pipeline" / "models")
         candidates.append(anc / "transcript" / "pipeline" / "models")
         candidates.append(anc / "DisneyComicsHub" / "apps" / "transcript" / "pipeline" / "models")
 
-    # Standard local cache & project locations when installed in site-packages
-    candidates.extend([
-        _cache_models_dir(),
-        Path.home() / ".cache" / "inducks-dbi" / "models",
-        Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "apps" / "vision" / "pipeline" / "models",
-        Path.home() / "Documents" / "Projets" / "Sites" / "DisneyComicsHub" / "apps" / "transcript" / "pipeline" / "models",
-    ])
-
     for cand in candidates:
         if cand.exists() and (cand / "character_embeddings.npz").exists():
+            _MODELS_DIR_CACHE = cand
             return cand
     for cand in candidates:
         if cand.exists():
+            _MODELS_DIR_CACHE = cand
             return cand
-    return _cache_models_dir()
+    _MODELS_DIR_CACHE = cache_dir
+    return cache_dir
 
 
 def ensure_vision_model(filename: str) -> Optional[Path]:

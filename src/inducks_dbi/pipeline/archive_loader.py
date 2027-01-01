@@ -134,6 +134,14 @@ class LazyArchive:
         """Nombre de pages Inducks effectif (chaque double page compte pour 2)."""
         return len(self) + len(self.detect_double_pages())
 
+    def close(self):
+        if self._zip:
+            self._zip.close()
+        if self._rar:
+            self._rar.close()
+        if self._doc:
+            self._doc.close()
+
 
 RTL_COUNTRIES = {
     "eg", "sa", "ae", "lb", "kw", "qa", "om", "bh", "jo", "sy", "iq", "ye",
@@ -149,12 +157,4 @@ def is_rtl_country(country_code: str) -> bool:
 def double_page_halves_order(country_code: str) -> tuple[str, str]:
     """Ordre de numérotation des deux moitiés d'une double page : ('right', 'left') en RTL, ('left', 'right') en LTR."""
     return ("right", "left") if is_rtl_country(country_code) else ("left", "right")
-
-    def close(self):
-        if self._zip:
-            self._zip.close()
-        if self._rar:
-            self._rar.close()
-        if self._doc:
-            self._doc.close()
 
