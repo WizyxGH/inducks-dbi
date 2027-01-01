@@ -543,6 +543,80 @@ class CoverEmbeddingIndex:
             return ranked[0][1], ranked
         return None, ranked
 
+    def embed_images(self, images: list[Union[bytes, str, Path]], batch_size: int = 32):
+        """Encode a list of page images into L2-normalized DINOv2 vectors."""
+        import torch
+        from PIL import Image
+
+        if not images:
+            return self.np.zeros((0, self.norm_embeddings.shape[1]), dtype=self.np.float32)
+
+        vecs = []
+        for start in range(0, len(images), batch_size):
+            batch_imgs = []
+            for item in images[start:start + batch_size]:
+                if isinstance(item, (bytes, bytearray)):
+                    im = Image.open(io.BytesIO(item)).convert("RGB")
+                else:
+                    im = Image.open(item).convert("RGB")
+                batch_imgs.append(self.transform(im))
+            tensor = torch.stack(batch_imgs).to(self.device)
+            with torch.no_grad():
+                emb = self.model(tensor).cpu().numpy().astype(self.np.float32)
+            norms = self.np.linalg.norm(emb, axis=1, keepdims=True)
+            vecs.append(emb / self.np.maximum(norms, 1e-8))
+        return self.np.vstack(vecs)
+
+    def match_expected_stories(
+        self,
+        pages: list[Union[bytes, str, Path]],
+        expected_entries: list[dict],
+        min_score: float = 0.76,
+    ) -> list[dict]:
+        """Align expected issue storycodes against archive pages in monotonic order to detect missing-page shifts."""
+        if not pages or not expected_entries:
+            return []
+
+        by_code: dict[str, list[int]] = {}
+        for idx, code in enumerate(self.storycodes):
+            c = str(code).strip()
+            if c:
+                by_code.setdefault(c, []).append(idx)
+
+        page_vecs = self.embed_images(pages)
+        results: list[dict] = []
+        min_page_idx = 0
+
+        for entry in expected_entries:
+            sc = str(entry.get("storycode") or "").strip()
+            exp_page = entry.get("expected_page")
+            idxs = by_code.get(sc)
+            if not sc or not idxs or min_page_idx >= len(pages):
+                results.append({"storycode": sc, "expected_page": exp_page, "detected_page": None, "shift": None, "score": 0.0})
+                continue
+
+            sub_emb = self.norm_embeddings[idxs]  # (k, dim)
+            sims = page_vecs[min_page_idx:] @ sub_emb.T  # (rem_pages, k)
+            per_page = sims.max(axis=1)
+            best_rel = int(self.np.argmax(per_page))
+            best_score = round(float(per_page[best_rel]), 3)
+
+            if best_score >= min_score:
+                det_page = min_page_idx + best_rel + 1
+                min_page_idx = min_page_idx + best_rel + 1
+                shift = (det_page - exp_page) if isinstance(exp_page, int) else None
+                results.append({
+                    "storycode": sc,
+                    "expected_page": exp_page,
+                    "detected_page": det_page,
+                    "shift": shift,
+                    "score": best_score,
+                })
+            else:
+                results.append({"storycode": sc, "expected_page": exp_page, "detected_page": None, "shift": None, "score": best_score})
+
+        return results
+
 
 def _find_by_embedding(
     image: Union[bytes, str, Path],
@@ -583,6 +657,27 @@ def find_story_by_embedding(
     """Matches a story's first page against the global DINOv2 story index (if built)."""
     idx = Path(index_path) if index_path else _default_story_index_path()
     return _find_by_embedding(image, idx, min_score, min_margin)
+
+
+def align_issue_stories(
+    pages: list[Union[bytes, str, Path]],
+    expected_entries: list[dict],
+    index_path: Optional[Union[str, Path]] = None,
+    min_score: float = 0.76,
+) -> list[dict]:
+    """Aligns expected issue storycodes against archive pages using story_embeddings.npz."""
+    idx = Path(index_path) if index_path else _default_story_index_path()
+    if not idx or not idx.exists():
+        return []
+    try:
+        key = str(idx)
+        index = _COVER_INDEX_CACHE.get(key)
+        if index is None:
+            index = CoverEmbeddingIndex(idx)
+            _COVER_INDEX_CACHE[key] = index
+        return index.match_expected_stories(pages, expected_entries, min_score=min_score)
+    except Exception:
+        return []
 
 
 def _build_embedding_index(

@@ -106,6 +106,50 @@ class LazyArchive:
         b = self.get_page_bytes(page_index)
         return Image.open(io.BytesIO(b)) if b else None
 
+    def detect_double_pages(self) -> List[int]:
+        """Retourne les indices (0-based) des planches en double page (ratio largeur/hauteur)."""
+        ratios: List[tuple] = []
+        for idx in range(len(self)):
+            try:
+                im = self.get_page_image(idx)
+                if im is None:
+                    continue
+                with im:
+                    w, h = im.size
+                if w > 0 and h > 0:
+                    ratios.append((idx, w / h))
+            except Exception:
+                continue
+        if not ratios:
+            return []
+        sorted_r = sorted(r for _, r in ratios)
+        med = sorted_r[len(sorted_r) // 2]
+        min_r = sorted_r[0]
+        ref = min_r if (med >= 1.0 and min_r < 0.95 and med >= 1.65 * min_r) else med
+        if ref >= 1.0:
+            return []
+        return [idx for idx, r in ratios if r >= 1.15 and r >= 1.65 * ref]
+
+    def effective_page_count(self) -> int:
+        """Nombre de pages Inducks effectif (chaque double page compte pour 2)."""
+        return len(self) + len(self.detect_double_pages())
+
+
+RTL_COUNTRIES = {
+    "eg", "sa", "ae", "lb", "kw", "qa", "om", "bh", "jo", "sy", "iq", "ye",
+    "ly", "tn", "dz", "ma", "sd", "ps", "jp", "il",
+}
+
+
+def is_rtl_country(country_code: str) -> bool:
+    """Vrai pour les pays à lecture de droite à gauche (arabe, hébreu, japonais)."""
+    return str(country_code or "").strip().lower().split("/", 1)[0] in RTL_COUNTRIES
+
+
+def double_page_halves_order(country_code: str) -> tuple[str, str]:
+    """Ordre de numérotation des deux moitiés d'une double page : ('right', 'left') en RTL, ('left', 'right') en LTR."""
+    return ("right", "left") if is_rtl_country(country_code) else ("left", "right")
+
     def close(self):
         if self._zip:
             self._zip.close()

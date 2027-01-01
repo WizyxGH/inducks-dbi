@@ -373,6 +373,8 @@ def identify_name(raw_name: str, **options: Any) -> Dict[str, Any]:
         pdate = parsed.get("parsed_date")
         if pdate:
             matches = _narrow(matches, lambda m: (m["issue"].get("date") or "").startswith(pdate), reasons, f"date {pdate}")
+        if re.search(r"\bbis\b", stem, re.I):
+            matches = _narrow(matches, lambda m: m["issue"]["publicationCode"] == "fr/SPGP", reasons, "ancienne série (bis)")
         if not re.search(r"\b(?:mini|suppl[eé]ment|ristampa|nuova\s+serie|edizione|neuauflage|trade\s+paperback|s[eé]curit[eé]|tour\s+de\s+france)\b", stem, re.I):
             matches = _narrow(matches, lambda m: "(" not in (publication_title(m["issue"]["publicationCode"]) or ""), reasons, "série principale")
         if not re.search(r"\b(?:2nd|3rd|4th|second|third|series|s[eé]rie\s*(?:2|ii))\b", stem, re.I):

@@ -3,6 +3,7 @@
 from .vision import (  # noqa: F401
     CoverCharacterDetector,
     CoverEmbeddingIndex,
+    align_issue_stories,
     build_cover_index,
     build_story_index,
     detect_characters_from_archive_story,
